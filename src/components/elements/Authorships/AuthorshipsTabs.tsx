@@ -49,7 +49,7 @@ interface AuthorshipRow {
   // Scopus lane (source='scopus'): not-in-PubMed docs from the AF-ID sweep. pmid is null,
   // top_fg_score/top_io_score are null (production never scored a non-PubMed doc), and the
   // record is keyed by external_id (numeric Scopus id). OpenAlex lane (source='openalex'):
-  // conference abstracts and preprints, same shape, external_id = OpenAlex W id and pub_type =
+  // conference abstracts, conference papers and preprints, same shape, external_id = OpenAlex W id and pub_type =
   // the OpenAlex work type. PubMed rows leave these undefined.
   source?: AuthorshipSource;
   external_id?: string;
@@ -298,7 +298,7 @@ interface Summary {
   conflicts?: number;
   personTypes?: Array<{ type: string; n: number }>;
   bySource?: Record<string, number>;                 // { pubmed: n, scopus: n } — source-segment counts
-  pubTypes?: Array<{ type: string; n: number }>;      // scopus pub_type facet
+  pubTypes?: Array<{ type: string; n: number }>;      // pub_type facet of the selected external lane (Scopus or OpenAlex)
   // Two institution facets over the SAME bucket keys, one per basis (see INSTITUTION_LABELS):
   // `institutions` is the person/HR basis behind IDENTITY AFFILIATION, `authorInstitutions` the
   // byline basis behind ARTICLE AFFILIATION. They are independent lists, ANDed by the server.
@@ -801,7 +801,8 @@ const buildFilterBody = (f: AuthorshipFilters) => ({
   institutionBasis: "person",
   authorAffiliations: f.selectedAuthorAffiliations,
   source: f.source,
-  pubTypes: f.source === "scopus" ? f.selectedPubTypes : [],   // pub-type facet only meaningful for scopus
+  // Same test as hasPubTypeFacet, inlined: check-authorships-filter-body runs this function on its own.
+  pubTypes: f.source === "scopus" || f.source === "openalex" ? f.selectedPubTypes : [],   // pub-type facet only on an external lane
   dateFrom: f.dateFrom,
   dateTo: f.dateTo,
   sort: f.sort,
@@ -950,6 +951,16 @@ const Tip = ({ children, ...rest }: any) => (
 
 // ---- pure helpers --------------------------------------------------------
 const hasWcm = (aff?: string) => !!aff && WCM_RE.test(aff);
+
+// The pub-type facet exists on an external lane only. Not isExternalSource: that reads the
+// "all" segment as external too.
+const hasPubTypeFacet = (source?: string) => source === "scopus" || source === "openalex";
+// OpenAlex stores its work types as slugs; Scopus types are already readable.
+const PUB_TYPE_LABELS: Record<string, string> = {
+  "conference-abstract": "Conference abstract",
+  "conference-paper": "Conference paper",
+  "preprint": "Preprint",
+};
 
 // IO color band (F2): >=90 green, 50-89 amber, <50 muted grey
 const ioColor = (v?: number) => (v == null ? "#94a3b8" : v >= 90 ? "var(--pm-slate)" : v >= 50 ? "var(--pm-amber)" : "#94a3b8");
@@ -1597,7 +1608,13 @@ const AuthorshipsTabs = () => {
   // choosing an article affiliation never disturbs the identity list beside it (the two are
   // ANDed, not alternatives), nor sort / dates / class.
   const setSelectedAuthorAffiliations: SetFilter<"selectedAuthorAffiliations"> = useCallback((v) => setFilter("selectedAuthorAffiliations", v), [setFilter]);
-  const setSource: SetFilter<"source"> = useCallback((v) => setFilter("source", v), [setFilter]);
+  // A lane change empties the pub-type selection IN THE SAME PATCH: Scopus and OpenAlex use
+  // different type vocabularies, and clearing it in an effect afterwards let one list request go
+  // out with the new lane and the old lane's types. Only a lane CHANGE clears it (patchFilters
+  // drops an unchanged source), and a saved view restored on mount never comes through here.
+  const setSource = useCallback((v: AuthorshipFilters["source"]) => {
+    patchFilters((prev) => (prev.source === v ? {} : { source: v, selectedPubTypes: [] }));
+  }, [patchFilters]);
   const setSelectedPubTypes: SetFilter<"selectedPubTypes"> = useCallback((v) => setFilter("selectedPubTypes", v), [setFilter]);
   const setDateFrom: SetFilter<"dateFrom"> = useCallback((v) => setFilter("dateFrom", v), [setFilter]);
   const setDateTo: SetFilter<"dateTo"> = useCallback((v) => setFilter("dateTo", v), [setFilter]);
@@ -2215,10 +2232,6 @@ const AuthorshipsTabs = () => {
   // one lane's selection cannot land in another (the ORCID match lane has its own bulk rule).
   useEffect(() => { selectAllSeqRef.current += 1; setSelected(new Set()); setExpanded(null); setAllMatching(null); },
     [filters, page]);
-  // pub-type facet is scopus-only — drop any selection when leaving the Scopus segment
-  // (setSelectedPubTypes is stable, and patchFilters no-ops when the list is already empty, so
-  // this cannot fire a second refetch of its own.)
-  useEffect(() => { if (source !== "scopus") setSelectedPubTypes([]); }, [source, setSelectedPubTypes]);
 
   // perform a curator action: optimistically drop the row, POST, then offer Undo (or revert on failure).
   // `extra` carries the assign cwid; the returned promise lets bulk loops await settlement.
@@ -3361,7 +3374,7 @@ const AuthorshipsTabs = () => {
                   : key === "all" ? Object.values(summary.bySource).reduce((a, b) => a + b, 0)
                     : summary.bySource[key] ?? 0;
                 const what = key === "scopus" ? "WCM authorships found in Scopus but NOT in PubMed (no production score)"
-                  : key === "openalex" ? "WCM conference abstracts and preprints found in OpenAlex but NOT in PubMed (no production score)"
+                  : key === "openalex" ? "WCM conference abstracts, conference papers and preprints found in OpenAlex but NOT in PubMed (no production score)"
                   : key === "pubmed" ? "Authorships from PubMed" : "All sources";
                 return (
                   <Tip key={key} title={n != null ? `${what} — ${n.toLocaleString()} in this queue` : what} placement="top" arrow>
@@ -3449,14 +3462,14 @@ const AuthorshipsTabs = () => {
               onPick={(v) => setSelectedAuthorAffiliations((s) => toggleInList(s, v))}
               onClear={() => setSelectedAuthorAffiliations([])} />
           )}
-          {/* Scopus's own facet (pub_type = subtypeDescription), so the chip exists only on the
-              Scopus tab; the source effect empties the list on the way out. */}
-          {!reportView && source === "scopus" && (
+          {/* The external lane's own facet (Scopus subtypeDescription, OpenAlex work type), so the
+              chip exists only on those tabs; the source effect empties the list on the way out. */}
+          {!reportView && hasPubTypeFacet(source) && (
             <FilterChip label="Pub type" text={chipText("Pub type", selectedPubTypes)}
               active={selectedPubTypes.length > 0}
               open={chipMenu === "pubType"} onOpen={() => openChip("pubType")} onClose={closeChip}
               options={withSelected((summary?.pubTypes || []).map((pt) => ({ key: pt.type, n: pt.n })), selectedPubTypes)
-                .map((pt) => ({ value: pt.key, label: pt.key, count: fmtCount(pt.n) }))}
+                .map((pt) => ({ value: pt.key, label: PUB_TYPE_LABELS[pt.key] || pt.key, count: fmtCount(pt.n) }))}
               empty={<div style={chipEmptyStyle}>{summary ? "No publication types" : "Loading…"}</div>}
               isChecked={(v) => selectedPubTypes.includes(v)}
               onPick={(v) => setSelectedPubTypes((s) => toggleInList(s, v))}
