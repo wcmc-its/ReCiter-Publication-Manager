@@ -513,7 +513,7 @@ const ReciterTabs = ({ reciterData, fullName, fetchOriginalData, noRun = false, 
           All sources
           <span
             className={countBadgeClass('AllSources', extCounts.ACCEPTED)}
-            title={`${extCounts.ACCEPTED.toLocaleString()} accepted external works from Scopus, OpenAlex and Crossref`}
+            title={`${extCounts.ACCEPTED.toLocaleString()} accepted external works from Scopus, OpenAlex, Crossref and ORCID`}
           >
             {fmtCount(extCounts.ACCEPTED, compact)}
           </span>
