@@ -231,14 +231,15 @@ test('rankCandidates: ORCID match, then confidence, none last, ties in the given
     assert.deepEqual(rankCandidates([]), [])
 })
 
-test('confidenceLevel and confidenceTip: High from 0.5, Medium from 0.25, nothing without a number', () => {
-    assert.equal(CONFIDENCE_HIGH, 0.5)
-    assert.equal(CONFIDENCE_MEDIUM, 0.25)
+test('confidenceLevel and confidenceTip: High from 0.8, Medium from 0.5, nothing without a number', () => {
+    assert.equal(CONFIDENCE_HIGH, 0.8)
+    assert.equal(CONFIDENCE_MEDIUM, 0.5)
     assert.equal(confidenceLevel(1), 'High')
-    assert.equal(confidenceLevel(0.5), 'High')
-    assert.equal(confidenceLevel(0.499), 'Medium')
-    assert.equal(confidenceLevel(0.25), 'Medium')
-    assert.equal(confidenceLevel(0.249), 'Low')
+    assert.equal(confidenceLevel(0.8), 'High')
+    assert.equal(confidenceLevel(0.799), 'Medium')
+    assert.equal(confidenceLevel(0.54), 'Medium') // initial-only match in a cohort of two
+    assert.equal(confidenceLevel(0.5), 'Medium')
+    assert.equal(confidenceLevel(0.499), 'Low')
     assert.equal(confidenceLevel(0), 'Low')
     assert.equal(confidenceLevel(null), null)
     assert.equal(confidenceLevel(undefined), null)

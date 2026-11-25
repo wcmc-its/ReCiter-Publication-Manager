@@ -321,8 +321,10 @@ export const rankCandidates = <C extends RankableCandidate>(cands: C[]): C[] => 
 
 // The three-level match confidence shown on each candidate of a multi-candidate row, from the
 // producer's 0..1 number. Nothing when the row has none (rows written before it was stored).
-export const CONFIDENCE_HIGH = 0.5;
-export const CONFIDENCE_MEDIUM = 0.25;
+// The same scale as the row's own "match confidence" note. High needs more than one signal:
+// a full-name match alone (0.50) or an initial match in a small cohort (~0.54) is Medium.
+export const CONFIDENCE_HIGH = 0.8;
+export const CONFIDENCE_MEDIUM = 0.5;
 export type ConfidenceLevel = "High" | "Medium" | "Low";
 export const confidenceLevel = (c?: number | null): ConfidenceLevel | null =>
   c == null || Number.isNaN(c) ? null : c >= CONFIDENCE_HIGH ? "High" : c >= CONFIDENCE_MEDIUM ? "Medium" : "Low";
