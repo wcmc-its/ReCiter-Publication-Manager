@@ -618,8 +618,10 @@ export async function lookupDirectoryPerson(id: string): Promise<DirectoryPerson
 // Licona, Litt, Lin… and never the one person actually named Li (all4034, 2026-09-15). Only her
 // cwid found her. The exact pass is the same shape with `=li` for `=li*`, run alongside, and its
 // hits lead the merged list.
+// A dot is a byline initial's punctuation ("Q. Zzyzx", "Q.X. Zzyzx"), never part of a directory
+// name, so it splits tokens: `givenName=Q.*` matched nobody, `givenName=Q*` matches Quill.
 export function buildNameFilter(q: string, objectClause: string, extra: string[], wordStart = false, exact = false): string {
-  const tokens = q.trim().split(/\s+/).filter(Boolean).map(escapeLdapFilter);
+  const tokens = q.trim().split(/[\s.]+/).filter(Boolean).map(escapeLdapFilter);
   const per = (t: string) => `(|${["givenName", "sn", "displayName", ...extra]
     .map((a) => exact ? `(${a}=${t})` : `(${a}=${t}*)${wordStart ? `(${a}=* ${t}*)` : ""}`).join("")})`;
   return `(&${objectClause}${tokens.map(per).join("")})`;

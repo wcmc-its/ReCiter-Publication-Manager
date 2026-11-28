@@ -55,6 +55,9 @@ check("exact mode drops every wildcard — the size-limited prefix pass was hidi
   + "(|(givenName=li)(sn=li)(displayName=li)(weillCornellEduCWID=li)))");
 ok("exact mode ignores wordStart",
   !buildNameFilter("alexandra li", "(objectClass=eduPerson)", [], true, true).includes("* "));
+check("a dotted initial is a prefix, not a literal dot: \"Q.X. Zzyzx\" searches as \"Q X Zzyzx\"",
+  buildNameFilter("Q.X. Zzyzx", "(objectClass=person)", []),
+  buildNameFilter("Q X Zzyzx", "(objectClass=person)", []));
 check("multiple tokens are AND-ed, each as its own OR over the name attributes",
   buildNameFilter("kevin cummings", "(objectClass=person)", ["uid"]),
   "(&(objectClass=person)"
