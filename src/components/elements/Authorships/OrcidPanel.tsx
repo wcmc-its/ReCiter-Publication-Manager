@@ -5,14 +5,15 @@ import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { reciterConfig } from "../../../../config/local";
 import { recordedFetch } from "../../../utils/authorshipsCalls";
-import { familyOnByline, isCornellOrg, yearsText } from "../../../lib/orcidRecord";
+import { cornellButUnheld, familyOnByline, isCornellOrg, yearsText } from "../../../lib/orcidRecord";
 import type { OrcidRecord } from "../../../lib/orcidRecord";
 
 const SHOWN = 3;
 const K: CSSProperties = { color: "var(--pm-muted-foreground)" };
 const LINK: CSSProperties = { border: 0, background: "none", padding: 0, font: "inherit", fontSize: 12, color: "var(--pm-slate)", cursor: "pointer", width: "fit-content" };
 
-const OrcidPanel = ({ rowId, orcid, byline }: { rowId: number; orcid: string; byline?: string | null }) => {
+// `held`: someone on the roster has this iD on file (top_orcid_match set, or a candidate's orcid_match).
+const OrcidPanel = ({ rowId, orcid, byline, held = true }: { rowId: number; orcid: string; byline?: string | null; held?: boolean }) => {
   const [rec, setRec] = useState<OrcidRecord | null | undefined>(undefined); // undefined = loading
   const [all, setAll] = useState(false);
   useEffect(() => {
@@ -49,6 +50,14 @@ const OrcidPanel = ({ rowId, orcid, byline }: { rowId: number; orcid: string; by
         <>
           <span />
           <span data-orcid-mismatch style={{ fontWeight: 600, color: "var(--pm-amber)" }}>The family name on this ORCID record is not on the byline. The iD may be someone else’s.</span>
+        </>
+      )}
+      {cornellButUnheld(rec, held) && (
+        <>
+          <span />
+          <span data-orcid-unheld style={{ fontWeight: 600, color: "var(--pm-amber)" }}>
+            This iD’s own record names Cornell, but no one here holds this iD. The author may be missing from identity, and none of the candidates may be right.
+          </span>
         </>
       )}
       {!!rec?.otherNames.length && (

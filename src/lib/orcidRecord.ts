@@ -164,3 +164,9 @@ export const familyOnByline = (rec: Pick<OrcidRecord, "family" | "otherNames">, 
   if (family.join("").length > 4 && joined.includes(family.join(""))) return true;
   return rec.otherNames.some((o) => { const t = tokens(o); const last = t[t.length - 1]; return !!last && last.length > 1 && have.has(last); });
 };
+
+// The byline iD is held by no one on the roster, yet its own public record names Cornell (a job or
+// a degree). The usual cause is a former Cornell person missing from every identity source, so the
+// listed candidates are namesakes. `held` is whether anyone here has the iD on file. Display only.
+export const cornellButUnheld = (rec: Pick<OrcidRecord, "affiliations"> | null | undefined, held: boolean): boolean =>
+  !held && !!rec?.affiliations.some((a) => /cornell/i.test(a.org));
