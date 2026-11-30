@@ -7,7 +7,7 @@ import {
     ioBand, ioBadgeText, ioBadge, shortInstitution, roleLine, formatRowDate,
     splitAffiliation, sourceBadgeText, shortcutsLine, parkedNote,
     ioScoreText, fgLine, bylineParts, rankCandidates, confidenceLevel, confidenceTip, CONFIDENCE_HIGH, CONFIDENCE_MEDIUM, compareHint, shareLine, venueFitBand, orcidMatchTip, topOrcidSource, orcidLaneBulkOk, isDeliberateClick,
-    deptLabel, venueFitRatio, venueFitMarker, directoryRole, netidAfterPaper, venueFitTip, venuePointsTo, venuePointsTip, VENUE_POINTS_GAP,
+    deptLabel, venueFitRatio, venueFitMarker, directoryRole, netidAfterPaper, venueFitTip, venuePointsTo, venuePointsTip, VENUE_POINTS_GAP, cornellRoles,
 } from '../src/utils/authorshipRow.ts'
 
 test('ioBand uses the page bands (90 / 50)', () => {
@@ -372,6 +372,14 @@ test('directoryRole names Cornell roles instead of the campus marker; WCM is unc
     assert.equal(directoryRole(['academic', 'academic-faculty']), 'academic +1')
     assert.equal(directoryRole(['wcm-directory']), 'wcm-directory')
     assert.equal(directoryRole(undefined), '')
+})
+
+test('cornellRoles names stored Cornell roles in a stable order, ignoring the campus marker and WCM slugs', () => {
+    assert.equal(cornellRoles(['cornell-retiree', 'cornell-ithaca', 'employee-exempt', 'cornell-emeritus', 'cornell-emeritus']), 'emeritus, retiree')
+    assert.equal(cornellRoles(['cornell-retired-faculty', 'cornell-emeritus']), 'emeritus, retired faculty')
+    assert.equal(cornellRoles(['cornell-ithaca']), '')
+    assert.equal(cornellRoles(['academic-faculty']), '')
+    assert.equal(cornellRoles(undefined), '')
 })
 
 test('netidAfterPaper flags a Cornell NetID created a year or more after the paper', () => {

@@ -2338,7 +2338,7 @@ export const authorshipPriorNames = async (req: NextApiRequest, res: NextApiResp
     // name" gets reported when the matcher was in fact right. The client renders the pair
     // only when they differ, so the common case stays quiet.
     const identityRows: any[] = await models.Identity.findAll({
-      attributes: ["cwid", "givenName", "middleName", "surname", "primaryTitle", "primaryAcademicDivision"],
+      attributes: ["cwid", "givenName", "middleName", "surname", "primaryTitle", "primaryAcademicDepartment", "primaryAcademicDivision"],
       where: { cwid: { [Op.in]: cwids } }, raw: true,
     });
     const personRows: any[] = await models.Person.findAll({
@@ -2347,7 +2347,7 @@ export const authorshipPriorNames = async (req: NextApiRequest, res: NextApiResp
     });
     const pubName = new Map<string, string>(personRows.map((p) => [String(p.personIdentifier),
       [p.firstName, p.middleName, p.lastName].map((x) => String(x || "").trim()).filter(Boolean).join(" ")]));
-    const identity: Record<string, { legalName?: string; publishingName?: string; title?: string; division?: string }> = {};
+    const identity: Record<string, { legalName?: string; publishingName?: string; title?: string; dept?: string; division?: string; roles?: string[] }> = {};
     for (const r of identityRows) {
       const cw = String(r.cwid);
       const legal = [r.givenName, r.middleName, r.surname].map((x) => String(x || "").trim()).filter(Boolean).join(" ");
@@ -2355,9 +2355,19 @@ export const authorshipPriorNames = async (req: NextApiRequest, res: NextApiResp
         legalName: legal || undefined,
         publishingName: pubName.get(cw) || undefined,
         title: String(r.primaryTitle || "").trim() || undefined,
+        dept: String(r.primaryAcademicDepartment || "").trim() || undefined,
         division: String(r.primaryAcademicDivision || "").trim() || undefined,
       };
     }
+    // Stored Cornell roles (cornell-emeritus, cornell-retiree, ...) — the
+    // card's only description of an Ithaca person whose directory entry has lost title and
+    // department. Cornell slugs only: WCM's person_person_type slugs ("employee-exempt") are not
+    // the card's person_type label and would read as noise beside it.
+    const roleRows: any[] = await sequelize.query(
+      "SELECT personIdentifier AS cwid, personType AS t FROM person_person_type " +
+      "WHERE personIdentifier IN (:cwids) AND personType LIKE 'cornell-%'",
+      { replacements: { cwids }, type: QueryTypes.SELECT });
+    for (const r of roleRows) ((identity[String(r.cwid)] ||= {}).roles ||= []).push(String(r.t));
 
     // ---- record shape: counts, years, journals, rejected bylines (UI refresh 4d-2) --------
     // Three grouped reads on the (personIdentifier, …) index. `pending` is every assertion that

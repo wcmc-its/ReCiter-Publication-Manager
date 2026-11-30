@@ -212,11 +212,20 @@ export const splitAffiliation = (text: string, re: RegExp): { pre: string; hit: 
 
 // The role line under Org in the lookup table. A Cornell record's first type is always the campus
 // marker, which says nothing the Org cell does not, so it is dropped and every real role is named.
+const roleWord = (t: string) => t.replace(/^cornell-/, "").replace(/-/g, " ");
 export const directoryRole = (types?: string[] | null): string => {
   const list = types || [];
   if (list[0] !== "cornell-ithaca") return list.length > 1 ? `${list[0]} +${list.length - 1}` : list[0] || "";
-  return list.slice(1).map((t) => t.replace(/^cornell-/, "").replace(/-/g, " ")).join(", ");
+  return list.slice(1).map(roleWord).join(", ");
 };
+
+// The same Cornell role words for the identity hover card, which reads the STORED types
+// (person_person_type, in no particular order, possibly mixed with WCM slugs). Cornell strips
+// title and department once someone leaves or retires, so on a bare Ithaca
+// record this is often the only thing that says who the person was.
+export const cornellRoles = (types?: string[] | null): string =>
+  [...new Set((types || []).filter((t) => t.startsWith("cornell-") && t !== "cornell-ithaca"))]
+    .sort().map(roleWord).join(", ");
 
 // "NetID 3 years after paper" for a Cornell hit created at least a year after the paper, else "".
 // On curator-assigned Ithaca rows (2026-11-24) the matcher's pick was wrong 511 times and right

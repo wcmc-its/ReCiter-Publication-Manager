@@ -37,7 +37,7 @@ import { captureReport, noteHover } from "../../../utils/authorshipsCapture";
 import type { FeedbackTarget, TriggerPlace } from "../../../utils/authorshipsCapture";
 import {
   bylineParts, compareHint, fgLine, formatRowDate, ioBadge, ioBand as ioBandOf, ioScoreText, rankCandidates, roleLine, shareLine,
-  confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, directoryRole, emptyState, isDeliberateClick, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
+  confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, cornellRoles, directoryRole, emptyState, isDeliberateClick, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
   deptLabel, venueFitMarker, venuePointsTip, venuePointsTo,
 } from "../../../utils/authorshipRow";
 
@@ -228,7 +228,9 @@ interface PriorNames {
   // Roster names, both of them: `identity` holds the DIRECTORY (ED) LEGAL name, `person` the
   // DynamoDB PUBLISHING name. They disagree often enough that showing only the legal one
   // reads as "the matcher ignored the primary name" when it did nothing of the kind.
-  identity?: { legalName?: string; publishingName?: string; title?: string; division?: string };
+  // dept/roles: identity.primaryAcademicDepartment and stored Cornell person types, for the
+  // candidate whose row (and Ithaca directory entry) carries no department.
+  identity?: { legalName?: string; publishingName?: string; title?: string; dept?: string; division?: string; roles?: string[] };
   // The MeSH descriptors this person's ACCEPTED papers carry most often, 6 at most, descending
   // by `n` (server contract). `n` is a raw paper count and is NOT comparable across cwids — a
   // prolific person's floor beats a junior person's ceiling — so it labels a chip, it does not
@@ -1329,7 +1331,7 @@ const IdentityHoverCard = ({ subject, priorNames, byline, pills }: {
   const label: CSSProperties = { fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", color: "var(--pm-muted-foreground)" };
   const muted: CSSProperties = { color: "var(--pm-muted-foreground)" };
   // deptLabel without a title: the card prints the title on its own line below.
-  const org = [deptLabel(r.dept), r.division || id?.division, r.person_type, r.institution].map((x) => (x || "").trim()).filter(Boolean).join(" · ");
+  const org = [deptLabel(r.dept || id?.dept), r.division || id?.division, r.person_type, cornellRoles(id?.roles), r.institution].map((x) => (x || "").trim()).filter(Boolean).join(" · ");
   const formTotal = (priorNames?.names || []).reduce((t, p) => t + p.n, 0) || 1;
   const thisForm = (p: { first: string; last: string }) => !!byline && formKey(`${p.first} ${p.last}`) === formKey(byline);
   const topN = (xs: Array<{ label: string; n: number }>) => xs.map((x) => (x.n > 1 ? `${x.label} (${x.n.toLocaleString()})` : x.label)).join(" · ");
