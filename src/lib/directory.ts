@@ -584,10 +584,12 @@ async function safe<T>(what: string, fn: () => Promise<T>, fallback: T): Promise
 /** Exact-identifier lookup. WCM ED is asked first: a bare alphanumeric is far more likely to be
  *  a cwid than an Ithaca netid, and a WCM hit is the one that can carry a real publication
  *  record today. */
-export async function lookupDirectoryPerson(id: string): Promise<DirectoryPerson | null> {
+// `only` names the one directory an identifier belongs to, when the caller knows: a Cornell netid
+// must not be read as a WCM uid that happens to be spelled the same.
+export async function lookupDirectoryPerson(id: string, only?: "wcm" | "cornell"): Promise<DirectoryPerson | null> {
   if (!/^[A-Za-z0-9]{1,32}$/.test(id)) return null;
   const esc = escapeLdapFilter(id);
-  const wcm = wcmEnv(), cornell = cornellEnv();
+  const wcm = only === "cornell" ? null : wcmEnv(), cornell = only === "wcm" ? null : cornellEnv();
   if (wcm) {
     const hits = await safe("wcm lookup", () => search(
       wcm, WCM_BASE, `(&(objectClass=eduPerson)(|(uid=${esc})(weillCornellEduCWID=${esc})))`,
