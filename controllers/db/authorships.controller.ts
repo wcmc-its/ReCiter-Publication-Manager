@@ -28,7 +28,7 @@ import {
 import { DynamoDBClient, BatchGetItemCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { scheduleAnalysisRefresh } from "../analysisRefresh";
 import { getOrcidRecord, isOrcid } from "../../src/lib/orcidRecord";
-import { SORTS, precisionWhere, orcidLaneBulkWhere } from "./authorshipQueueSql";
+import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested } from "./authorshipQueueSql";
 
 // Columns returned to the Authorships tab (one row per unassigned WCM authorship).
 // Multi-source: `source`/`external_id`/`pub_type`/`container_id` drive the Scopus lane
@@ -1438,7 +1438,8 @@ export const authorshipSelectable = async (req: NextApiRequest, res: NextApiResp
       include: [personInstitutionInclude(false)],
       // In the ORCID match lane a WCM top pick is bulk-selectable only with a Scholars-confirmed
       // iD (orcidLaneBulkWhere). In the WHERE, so the rows returned are the "N matching" shown.
-      where: { [Op.and]: [buildWhere(body, absentCwids), { single_candidate: true },
+      // Never a `suggested` row: the Confirmed iD lane is one row at a time.
+      where: { [Op.and]: [buildWhere(body, absentCwids), { single_candidate: true }, notSuggested(),
         ...(body.precision === "orcid" ? [orcidLaneBulkWhere()] : [])] },
       order: SORTS[body.sort] || SORTS.precision,
       limit: SELECTABLE_CAP + 1,

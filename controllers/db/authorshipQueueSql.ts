@@ -74,9 +74,17 @@ export function precisionWhere(precision: unknown): any {
     // Not restricted to single-candidate rows: on 2026-11-17 the single + full-name rows were
     // already accepted, and the 853 confirmed open rows were multi-candidate or initials-only.
     // "Select all N matching" still returns single-candidate rows only (authorshipSelectable).
-    return { top_orcid_match: true };
+    // `suggested` rows carry top_orcid_match = 1 too, but they are the Confirmed iD lane's
+    // (ReCiterDB aar_emit_confirmed_orcid.py) and are reviewed one at a time; this lane allows
+    // bulk selection of Scholars-confirmed rows, so they stay out of it.
+    return { [Op.and]: [{ top_orcid_match: true }, notSuggested()] };
   }
   return null;
+}
+
+// Every row except the Confirmed iD lane's. classification is nullable, hence the OR.
+export function notSuggested(): any {
+  return { [Op.or]: [{ classification: null }, { classification: { [Op.ne]: "suggested" } }] };
 }
 
 // "Select all N matching" inside the ORCID match lane: the SQL copy of orcidLaneBulkOk
