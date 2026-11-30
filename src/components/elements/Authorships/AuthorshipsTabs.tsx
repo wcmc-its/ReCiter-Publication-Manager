@@ -5413,7 +5413,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
   const runLookup = useCallback((val: string, seq: number, commit = false) => {
     const isIdentifier = /^[A-Za-z0-9]{1,32}$/.test(val);
     setLookupState({ status: "loading" });
-    const nameQuery = { q: val, affil: affiliation || "", auto: autoSeeded.current ? "1" : "" };
+    const nameQuery = { q: val, affil: affiliation || "", auto: autoSeeded.current ? "1" : "", id: String(rowId) };
     (isIdentifier ? post({ cwid: val }) : post(nameQuery).then((d) => ({ searchOnly: d })))
       .then(async (d: any) => {
         if (requestSeq.current !== seq) return;
@@ -5441,7 +5441,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
         if (requestSeq.current !== seq) return;
         setLookupState({ status: "error", message: String(e?.message || e) });
       });
-  }, [post, affiliation, onAction]);
+  }, [post, affiliation, onAction, rowId]);
 
   // Picking a search result puts its identifier in the box and re-asks the cwid question about
   // it, rather than assigning straight off the row: the write must be authorised against what
@@ -5535,11 +5535,11 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
     setPickedHit(null);
     setSearched(q);
     setAutoPending(true);
-    post({ q, affil: affiliation || "", auto: auto ? "1" : "" })
+    post({ q, affil: affiliation || "", auto: auto ? "1" : "", id: String(rowId) })
       .then((d: any) => { if (requestSeq.current === seq) { setWidened(d.widened || null); setMatches(d.matches || []); } })
       .catch(() => { if (requestSeq.current === seq) setMatches([]); })
       .finally(() => { if (requestSeq.current === seq) setAutoPending(false); });
-  }, [post, affiliation]);
+  }, [post, affiliation, rowId]);
   useEffect(() => {
     if (prefill) search(prefill, false);
     else if (autoSearch && authorName) search(authorName, true);
@@ -5687,6 +5687,12 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
                       border: on ? "4px solid var(--pm-slate)" : "1.5px solid var(--pm-muted-foreground)", visibility: m.retiredCwid ? "hidden" : "visible" }} />
                     <span style={{ display: "flex", flexDirection: "column", minWidth: 0, overflowWrap: "anywhere" }}>
                       <span style={{ fontWeight: 600, textDecoration: m.retiredCwid ? "line-through" : undefined }}>{m.name}</span>
+                      {/* The byline's ORCID iD is on file for this person (the server puts them first). */}
+                      {m.orcidHolder && (
+                        <span data-orcid-holder title={orcidMatchTip(m.orcidHolder.orcid, m.orcidHolder.source)} style={{ alignSelf: "flex-start" }}>
+                          <Chip kind="ok" style={CAND_CHIP}>ORCID holder</Chip>
+                        </span>
+                      )}
                       {/* the assembled legal name, only when it says something displayName does not */}
                       {m.fullName && <span style={{ color: "var(--pm-muted-foreground)" }}>{m.fullName}</span>}
                       <span style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, color: m.retiredCwid ? "var(--pm-muted-foreground)" : "var(--pm-slate)" }}>{m.id}</span>
@@ -5739,6 +5745,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
             </div>
           </div>
           <span style={{ fontSize: 12, color: "var(--pm-muted-foreground)" }}>
+            {matches[0]?.orcidHolder && <>The byline ORCID\u2019s holder leads the list · </>}
             {matches.length} match{matches.length === 1 ? "" : "es"}{searched ? ` for ${searched}` : ""} · department named in the byline first, then people already in ReCiter, then active
             {" "}· click a person to assign; someone not in ReCiter yet is confirmed with Assign
           </span>
