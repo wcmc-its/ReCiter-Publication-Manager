@@ -82,6 +82,20 @@ export function precisionWhere(precision: unknown): any {
   return null;
 }
 
+// "Hide before <year>" (body.hideOldPubs): the rows the queue KEEPS. entrez_date is the only
+// date authorship_review carries (the same column the Date filter and date sort read). A row
+// with no date is kept: an unknown year is not an old one, and a bare >= would drop it
+// (NULL >= x is NULL), hence the OR.
+export function pubYearFloorWhere(year: number): any {
+  return { [Op.or]: [{ entrez_date: null }, { entrez_date: { [Op.gte]: `${year}-01-01` } }] };
+}
+
+// The rows that toggle hides, for the count shown next to it. NULL < x is NULL, so an undated
+// row is never counted, matching pubYearFloorWhere keeping it.
+export function beforePubYearWhere(year: number): any {
+  return { entrez_date: { [Op.lt]: `${year}-01-01` } };
+}
+
 // Every row except the Confirmed iD lane's. classification is nullable, hence the OR.
 export function notSuggested(): any {
   return { [Op.or]: [{ classification: null }, { classification: { [Op.ne]: "suggested" } }] };

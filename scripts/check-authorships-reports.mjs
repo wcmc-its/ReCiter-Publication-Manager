@@ -43,9 +43,9 @@ const bodyKeys = [...slice(tabs, "const buildFilterBody", "\n}")
   .matchAll(/^\s{2}([A-Za-z][A-Za-z0-9]*):/gm)].map((m) => m[1]);
 const HONOURED = ["dateFrom", "dateTo", "personTypes", "institutions", "searchTextInput"];
 const HIDDEN = ["precision", "classification", "source", "authorAffiliations", "pubTypes",
-  "hideNoSuggestion", "hideNoIdentity", "likeAuthor", "statusView", "sort",
+  "hideNoSuggestion", "hideNoIdentity", "likeAuthor", "statusView", "sort", "hideOldPubs",
   "feed", "institutionBasis"];   // feed/institutionBasis are pinned constants, not controls
-check("buildFilterBody still has 17 keys", bodyKeys.length, 17);
+check("buildFilterBody still has 18 keys", bodyKeys.length, 18);
 check("no key is unclassified",
   bodyKeys.filter((k) => !HONOURED.includes(k) && !HIDDEN.includes(k)), []);
 // every honoured key is actually read by the report's filter builder
