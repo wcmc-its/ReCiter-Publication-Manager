@@ -60,6 +60,13 @@ const CORNELL_EMAIL_RE = /[A-Za-z0-9._%+-]+@(?:med\.|qatar-med\.)?cornell\.edu(?
 export const cornellEmailIds = (aff?: string): string[] =>
     Array.from(new Set((aff?.match(CORNELL_EMAIL_RE) || []).map((a) => a.split('@')[0].toLowerCase())))
 
+// The ones worth asking the directory about: local parts shaped like a CWID or NetID (letters
+// then digits, abc1001 / qz123), not a firstname.lastname alias that no exact-id lookup can
+// resolve. Capped because the "Someone else" box fires one lookup per id when a row opens.
+export const AFFIL_EMAIL_ID_CAP = 3
+export const affiliationEmailIds = (aff?: string): string[] =>
+    cornellEmailIds(aff).filter((id) => /^[a-z]{2,4}\d{1,5}$/.test(id)).slice(0, AFFIL_EMAIL_ID_CAP)
+
 export const normName = (s?: string): string =>
     (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
         .replace(/[^a-z\s-]/g, ' ').replace(/\s+/g, ' ').trim()

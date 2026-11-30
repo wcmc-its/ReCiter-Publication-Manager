@@ -28,7 +28,7 @@ import type { AuthorshipSource } from "../../../lib/externalSource";
 import { curatorConflictMessage, matchIdText, matchWhereText, parseStoredConflict } from "../../../lib/acceptConflictMatches";
 import type { StoredConflict } from "../../../lib/acceptConflictMatches";
 import { CompareGrid, EvidenceTable, orderByEvidence, useCandidateEvidence } from "./CandidateEvidence";
-import { buildCandidateEvidence } from "../../../utils/candidateEvidence";
+import { affiliationEmailIds, buildCandidateEvidence } from "../../../utils/candidateEvidence";
 import OrcidPanel from "./OrcidPanel";
 import { FeedbackDialog, useAuthorshipFeedback } from "./FeedbackDialog";
 import { lastCall, markCall, noteBulk, noteRefusal, noteRows, recordedFetch } from "../../../utils/authorshipsCalls";
@@ -5542,6 +5542,37 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
     if (prefill) search(prefill, false);
     else if (autoSearch && authorName) search(authorName, true);
   }, [prefill, autoSearch, authorName, search]);
+  // The byline's own Cornell address often IS the answer: its local part is the WCM CWID or
+  // Cornell NetID. Each id-shaped one (affiliationEmailIds, max 3) gets the same exact-id lookup
+  // a typed CWID does, and whoever it names is offered above the box. Never assigned from here:
+  // a click fills the box and re-asks, exactly like picking a directory hit, so Assign stays the
+  // confirm.
+  const [emailHits, setEmailHits] = useState<Array<{ id: string; from: string; name: string }>>([]);
+  useEffect(() => {
+    let live = true;
+    setEmailHits([]);
+    const ids = affiliationEmailIds(affiliation);
+    if (!ids.length) return;
+    Promise.all(ids.map((id) => post({ cwid: id }).then((d: any) => {
+      const dir = d.directory;
+      const name = d.name || dir?.name;
+      if (!name || d.retiredCwid || dir?.retiredCwid) return null;   // nobody, or unassignable
+      // Same bridge as pick(): a Cornell person who already holds a WCM identity lands there.
+      return { id: dir?.wcmCwidHasIdentity && dir.wcmCwid ? String(dir.wcmCwid) : String(d.cwid || id), from: id, name: String(name) };
+    }).catch(() => null)))
+      .then((xs) => { if (live) setEmailHits(xs.filter((x, i): x is { id: string; from: string; name: string } =>
+        // A netid and a cwid for one person resolve to the same id: show them once.
+        !!x && xs.findIndex((y) => y?.id === x.id) === i)); });
+    return () => { live = false; };
+  }, [affiliation, post]);
+  const takeEmailHit = (id: string) => {
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    autoSeeded.current = false;
+    setOtherCwid(id);
+    setPickedHit(null);
+    requestSeq.current += 1;
+    runLookup(id, requestSeq.current);
+  };
   const cancel = () => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     requestSeq.current += 1;
@@ -5556,6 +5587,17 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
       padding: "10px 12px", borderRadius: 8, background: "var(--pm-surface-2)", border: "1px solid var(--pm-border)",
       display: "flex", flexDirection: "column", gap: 8, minWidth: 0, cursor: "default",
     }}>
+      {emailHits.length > 0 && (
+        <div data-email-hits style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
+          <span style={{ color: "var(--pm-muted-foreground)" }}>From the affiliation’s email:</span>
+          {emailHits.map((h) => (
+            <Button key={h.id} size="sm" disabled={acting} onClick={() => takeEmailHit(h.id)} sx={{ height: 30 }}
+              title={`${h.from}@… in the byline affiliation. Click to put ${h.id} in the box; Assign confirms.`}>
+              {h.name} ({h.id})
+            </Button>
+          ))}
+        </div>
+      )}
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         {authorName && (
           <Button size="sm" disabled={acting} onClick={() => { setAutoPending(false); setValue(authorName); }} sx={{ height: 30 }}>

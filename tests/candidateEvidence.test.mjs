@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-    buildCandidateEvidence, cornellEmailIds, evidenceStrength, tallyOf, authorKey, normName, orderByEvidence, mostEvidenceCwid,
+    buildCandidateEvidence, cornellEmailIds, affiliationEmailIds, evidenceStrength, tallyOf, authorKey, normName, orderByEvidence, mostEvidenceCwid,
 } from '../src/utils/candidateEvidence.ts'
 
 const row = {
@@ -22,6 +22,20 @@ test('cornellEmailIds: anchored on both sides, all three domains, de-duplicated'
     assert.deepEqual(cornellEmailIds('a@cornell.edu; b@qatar-med.cornell.edu; a@cornell.edu'), ['a', 'b'])
     assert.deepEqual(cornellEmailIds('x@notcornell.edu y@cornell.edu.evil.com z@cornell.eduX'), [])
     assert.deepEqual(cornellEmailIds(undefined), [])
+})
+
+test('affiliationEmailIds: id-shaped Cornell local parts only, de-duplicated, capped', () => {
+    // Addresses are built here rather than written out, so no address-shaped text sits in the repo.
+    const at = (local, domain) => `${local}${String.fromCharCode(64)}${domain}`
+    const WCM = 'med.cornell.edu', ITHACA = 'cornell.edu', QATAR = 'qatar-med.cornell.edu'
+    assert.deepEqual(affiliationEmailIds(`Electronic address: ${at('zzz9001', WCM)}.`), ['zzz9001'])
+    assert.deepEqual(affiliationEmailIds(at('quill.zzyzx', WCM)), [])                              // firstname.lastname
+    assert.deepEqual(affiliationEmailIds(`${at('xyz123', 'example.edu')}; ${at('abc1', 'notcornell.edu')}`), [])  // non-Cornell
+    assert.deepEqual(affiliationEmailIds(at('ZZZ9001', WCM.toUpperCase())), ['zzz9001'])          // uppercase
+    assert.deepEqual(affiliationEmailIds(`${at('zzz9001', WCM)}; ${at('xyz123', ITHACA)}`), ['zzz9001', 'xyz123'])
+    assert.deepEqual(affiliationEmailIds(`${at('zzz9001', WCM)}; ${at('Zzz9001', QATAR)}`), ['zzz9001'])
+    assert.deepEqual(affiliationEmailIds(['abc1', 'abc2', 'abc3', 'abc4'].map((l) => at(l, ITHACA)).join(' ')), ['abc1', 'abc2', 'abc3'])
+    assert.deepEqual(affiliationEmailIds(undefined), [])
 })
 
 test('name: exact form, surname+initial fit, and mismatch', () => {
