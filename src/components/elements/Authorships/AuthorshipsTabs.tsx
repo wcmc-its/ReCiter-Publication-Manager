@@ -942,7 +942,7 @@ const hasWcm = (aff?: string) => !!aff && WCM_RE.test(aff);
 const ioColor = (v?: number) => (v == null ? "#94a3b8" : v >= 90 ? "var(--pm-slate)" : v >= 50 ? "var(--pm-amber)" : "#94a3b8");
 const fmtScore = (v?: number) => (v == null ? "—" : Number.isInteger(v) ? String(v) : v.toFixed(1));
 // confidence band (F10): >=0.8 High, 0.5-0.79 Medium, <0.5 Low
-const confBand = (c?: number) => (c == null ? "—" : c >= 0.8 ? "High" : c >= 0.5 ? "Medium" : "Low");
+const confBand = (c?: number) => confidenceLevel(c) ?? "—";
 // days in a given month (0-indexed) — used to clamp the day when shifting date presets across months
 const daysInMonth = (year: number, month: number) => new Date(year, month + 1, 0).getDate();
 // resolved_at formatting for the "Recent activity" panel — date + time-of-day, seconds included,
