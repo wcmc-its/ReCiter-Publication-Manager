@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Sequelize, Op } from 'sequelize'
 import { conflictIdentities, conflictKeep, emptyState } from '../src/utils/authorshipRow.ts'
-import { SORTS, precisionWhere, orcidLaneBulkWhere } from '../controllers/db/authorshipQueueSql.ts'
+import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested } from '../controllers/db/authorshipQueueSql.ts'
 
 test('conflictIdentities lists the proposed identity, then each person who accepted it', () => {
     const ids = conflictIdentities({
@@ -80,8 +80,11 @@ test('precisionWhere: venuefit is one candidate, an initial-only match and bylin
 
 // `= true` is 1 only: a person only the ORCID put on the list carries 2 and stays out.
 test('precisionWhere: orcid is every row whose name-matched top pick the byline ORCID confirms', () => {
-    assert.deepEqual(precisionWhere('orcid'), { top_orcid_match: true })
-    assert.equal(whereSql(precisionWhere('orcid')), "`top_orcid_match` = true")
+    // ...and never a `suggested` row: those are the Confirmed iD lane's, one at a time, and this
+    // lane lets a Scholars-confirmed row be selected in bulk.
+    assert.equal(whereSql(precisionWhere('orcid')),
+        "(`top_orcid_match` = true AND (`classification` IS NULL OR `classification` != 'suggested'))")
+    assert.equal(whereSql(notSuggested()), "(`classification` IS NULL OR `classification` != 'suggested')")
     for (const p of ['ORCID', 'orcid_match', "orcid' OR 1=1", ['orcid'], { orcid: true }]) {
         assert.equal(precisionWhere(p), null)
     }
@@ -97,7 +100,7 @@ test('orcidLaneBulkWhere: Ithaca by campus or, without one, by person type, unle
         + " OR COALESCE(" + top('orcid_source') + " = 'scholars', 0))")
     // ANDs onto the lane's own predicate as one parenthesised term
     assert.match(whereSql({ [Op.and]: [precisionWhere('orcid'), { single_candidate: true }, orcidLaneBulkWhere()] }),
-        /^\(`top_orcid_match` = true AND `single_candidate` = true AND \(\(COALESCE\(.+\)\)$/)
+        /^\(\(`top_orcid_match` = true AND \(`classification` IS NULL OR `classification` != 'suggested'\)\) AND `single_candidate` = true AND \(\(COALESCE\(.+\)\)$/)
 })
 
 const sortKeys = (sort) => SORTS[sort].map(([k, dir]) => (typeof k === 'string' ? `${k} ${dir}` : `<expr> ${dir}`))
