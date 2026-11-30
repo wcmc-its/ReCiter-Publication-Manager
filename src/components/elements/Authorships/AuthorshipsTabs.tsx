@@ -703,6 +703,7 @@ const LANE_LABEL: Record<AuthorshipFilters["lane"], string> = {
   orcid: "ORCID match", single: "High-precision",
 };
 const MATCH_CLASS_DEFAULT = LANE_LABEL.all;
+const CONFIRMED_ID_LABEL = "Confirmed iD";
 // `hint` is the tooltip the deleted strips carried (they are the only place these explanations
 // lived); `count` is the right-aligned number the popover shows (§2.3), read off the same
 // summary facets the strips used — no new server field.
@@ -740,7 +741,16 @@ const MATCH_CLASS_OPTIONS: MatchClassOption[] = [
     hint: "Only authorships where exactly one WCM identity matches the name",
     count: (s) => s?.single_candidate,
   },
-  { label: CLASS_META.suggested.label, lane: "all", classification: "suggested", sub: "Already in a curator's pending queue (Authorship Score ≥ 30)", hint: CLASS_META.suggested.hint, count: (s) => s?.classes?.suggested },
+  // The only open `suggested` rows are the ones ReCiterDB's aar_emit_confirmed_orcid.py writes:
+  // pending in the person's queue AND the byline carries their Scholars-confirmed iD. The lane
+  // is named for that; the row badge keeps CLASS_META's "Suggested" (older closed rows are
+  // plain suggestions). One row at a time: laneBulkOk and authorshipSelectable both refuse.
+  {
+    label: CONFIRMED_ID_LABEL, lane: "all", classification: "suggested",
+    sub: "Pending in the person's queue, and the byline carries their Scholars-confirmed iD",
+    hint: "The paper is already in this person's pending queue (Authorship Score ≥ 30) and the byline author carries the ORCID iD they confirmed in Scholars. No WCM affiliation is required. Papers scoring 90 or above on the matched author are accepted automatically and never appear here. Reviewed one at a time; no bulk select.",
+    count: (s) => s?.classes?.suggested,
+  },
   { label: CLASS_META.buried.label, lane: "all", classification: "buried", sub: "Production buried it (Authorship Score < 30)", hint: CLASS_META.buried.hint, count: (s) => s?.classes?.buried },
   { label: CLASS_META.absent.label, lane: "all", classification: "absent", sub: "Production never scored this person", hint: CLASS_META.absent.hint, count: (s) => s?.classes?.absent },
   // EIGHT options: the mockup's first six plus "Initials + venue fit" (2026-11-16) and
@@ -757,7 +767,8 @@ const MATCH_CLASS_OPTIONS: MatchClassOption[] = [
 // fullname lane AND the Buried class); name it honestly rather than mislabel it as one option.
 const matchClassLabel = (f: AuthorshipFilters): string => {
   const lane = f.lane === "all" ? "" : LANE_LABEL[f.lane];
-  const cls = f.classification === "all" ? "" : (CLASS_META[f.classification]?.label || f.classification);
+  const cls = f.classification === "all" ? "" : f.classification === "suggested" ? CONFIRMED_ID_LABEL
+    : (CLASS_META[f.classification]?.label || f.classification);
   if (lane && cls) return `${lane} + ${cls}`;
   return lane || cls || MATCH_CLASS_DEFAULT;
 };
@@ -2805,7 +2816,8 @@ const AuthorshipsTabs = () => {
   // bulk-assign: isBulkSelectable never lets a multi row satisfy isAcceptEligible, which is
   // what every accept-type bulk consumer below (eligibleRows, "Accept selected") filters on.
   // The ORCID match lane narrows bulk selection further (orcidLaneBulkOk); no other lane does.
-  const laneBulkOk = useCallback((row: AuthorshipRow) => lane !== "orcid" || orcidLaneBulkOk(row), [lane]);
+  // A `suggested` row (the Confirmed iD lane) is never bulk-selectable, in any lane.
+  const laneBulkOk = useCallback((row: AuthorshipRow) => row.classification !== "suggested" && (lane !== "orcid" || orcidLaneBulkOk(row)), [lane]);
   const toggleSelect = useCallback((row: AuthorshipRow) => {
     // PR 5: every row on Snoozed / Dismissed is selectable, for bulk Reopen only. Elsewhere
     // the open-queue gate below (pinned by check-authorships-no-suggestion.mjs) decides.
