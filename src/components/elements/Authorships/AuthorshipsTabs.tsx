@@ -5109,7 +5109,9 @@ const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
       {r.matched_pmid != null && (
         <CounterpartPanel row={r} acting={acting} onAction={onAction} />
       )}
-      {r.byline_orcid && <OrcidPanel rowId={r.id} orcid={r.byline_orcid} byline={r.wcm_author} />}
+      {/* top_orcid_match is NULL when the iD maps to nobody on the roster. */}
+      {r.byline_orcid && <OrcidPanel rowId={r.id} orcid={r.byline_orcid} byline={r.wcm_author}
+        held={r.top_orcid_match != null || candidates.some((c) => c.orcid_match)} />}
       <RecordFooter row={r} ev={ev} />
       {/* Both row kinds, not just multi (#925 shipped it inside MultiEvidence only): a
           single-candidate row is precisely where the producer was CONFIDENTLY wrong, so it's the
