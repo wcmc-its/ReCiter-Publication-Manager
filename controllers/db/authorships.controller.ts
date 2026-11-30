@@ -14,10 +14,10 @@ import {
 import { getRejectedPmidsByCwid, getKnownPmidsByCwid } from "../../src/lib/goldStandardRejections";
 import { assignGate, canonicalCwid, homonymRejections, toCanonicalCwid } from "../../src/lib/assignGate";
 import { parseCwid } from "../../src/utils/canonicalCwid";
-import { mayReviewToken } from "../../src/lib/authorshipFeedback";
+import { mayReviewToken, orcidForms } from "../../src/lib/authorshipFeedback";
 import { LOCAL_ONLY_MARKER, noteHasLocalOnlyMarker, isLocalOnlyNote } from "../../src/lib/localOnlyMarker";
 import { authorKey } from "../../src/lib/bulkAssign";
-import { dropMiddleInitials } from "../../src/utils/authorshipRow";
+import { dropMiddleInitials, pickOrcidHolder } from "../../src/utils/authorshipRow";
 import { externalSourceLabel, isExternalSource, openalexWorkId } from "../../src/lib/externalSource";
 import { storedConflictJson } from "../../src/lib/acceptConflictMatches";
 import {
@@ -953,6 +953,33 @@ async function identityPrimaryName(uid: string): Promise<string> {
     .map((v) => String(v || "").trim()).filter(Boolean).join(" ");
 }
 
+// Who holds this row's byline ORCID iD, by the mapping tables ReCiterDB keeps, in trust order:
+// Scholars-confirmed, saved on the person's profile here, the Cornell library's list, then
+// pubsource_orcid_person (the same tables "Report a problem" snapshots). pickOrcidHolder decides;
+// null when a candidate already holds it. Read-only and fails open per table: a table missing
+// on a dev database costs only that table's answer, never the name search.
+async function orcidHolder(rowId: number): Promise<{ id: string; source: string; orcid: string; candidates: string[] } | null> {
+  const row: any = await models.AuthorshipReview.findByPk(rowId, {
+    attributes: ["id", "byline_orcid", "top_cwid", "candidate_cwids_json"], raw: true }).catch(() => null);
+  const forms = orcidForms(row?.byline_orcid);
+  if (!forms.length) return null;
+  const ids = (sql: string) => sequelize.query(sql, { replacements: { forms }, type: QueryTypes.SELECT })
+    .then((rows: any[]) => rows.map((r) => String(r.id || "")))
+    .catch((e) => { console.warn("[orcidHolder]", e?.message); return [] as string[]; });
+  const [scholars, profile, cornell, pubsource] = await Promise.all([
+    ids("SELECT cwid AS id FROM scholar_active WHERE orcid IN (:forms) AND has_confirmed_orcid = 1 LIMIT 5"),
+    ids("SELECT personIdentifier AS id FROM admin_orcid WHERE orcid IN (:forms) LIMIT 5"),
+    ids("SELECT netid AS id FROM cornell_pub_orcid_mapping WHERE orcid IN (:forms) LIMIT 5"),
+    ids("SELECT personIdentifier AS id FROM pubsource_orcid_person WHERE orcid IN (:forms) AND personIdentifierType = 'CWID' LIMIT 5"),
+  ]);
+  const candidates = candidateCwidsFromRow(row);
+  const pick = pickOrcidHolder([
+    { source: "scholars", ids: scholars }, { source: "profile", ids: profile },
+    { source: "affiliation_manager", ids: cornell }, { source: "pubsource", ids: pubsource },
+  ], candidates);
+  return pick && { ...pick, orcid: forms[0], candidates };
+}
+
 // POST /api/db/authorships/lookup — read-only cwid lookup behind the bulk-assign confirm
 // dialog (B-8). This is the upgrade path this file's own case "assign" comment named ahead of
 // time ("add GET /api/db/authorships/lookup?cwid= over the same identityLabel()"): a curator
@@ -982,6 +1009,9 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // The byline's own affiliation string, when the client has one. Read-only ranking input:
       // it is tokenised and compared, never sent to a directory or written anywhere.
       const affil = String(req.body?.affil || "").slice(0, 500);
+      // The row the lookup is for, when the client sends it: its byline iD's holder is offered.
+      const rowId = Number(req.body?.id);
+      const holderP = Number.isInteger(rowId) && rowId > 0 ? orcidHolder(rowId) : Promise.resolve(null);
       // `auto` marks the routine lookup a weak row fires on expand (no candidate, or none at
       // the full given-name tier), as opposed to a name the curator typed. Routine = WCM ED
       // first; Cornell (Ithaca) only when WCM has no strong hit -- nobody in the byline's
@@ -1013,6 +1043,25 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // ponytail: one extra LDAP round-trip only on an empty answer with a middle initial.
       const widened = found.length === 0 ? dropMiddleInitials(q) : null;
       if (widened) found = await searchFor(widened);
+      const widenedHit = widened && found.length ? widened : null;
+      // The byline iD's known holder leads the list, found by identifier when the name search
+      // missed them. Not offered when the directory does not know the identifier: a bare id
+      // with no name is no better than the curator typing it.
+      const holder = await holderP;
+      const sameAs = (p: DirectoryPerson, id: string) =>
+        [p.id, p.wcmCwid, p.alsoId, p.netid].some((x) => x && x.toLowerCase() === id.toLowerCase());
+      // The Cornell library's list holds netids, every other source cwids. Match each only to
+      // its own kind, so a netid never lands on a WCM uid spelled the same.
+      const holderIsNetid = holder?.source === "affiliation_manager";
+      const isHolder = (p: DirectoryPerson, id: string) => {
+        const own = holderIsNetid ? (p.source === "cornell" ? p.id : p.netid) : (p.source === "wcm" ? p.id : p.wcmCwid);
+        return !!own && own.toLowerCase() === id.toLowerCase();
+      };
+      let holderPerson = holder ? found.find((p) => isHolder(p, holder.id)) : undefined;
+      if (holder && !holderPerson) holderPerson = (await lookupDirectoryPerson(holder.id, holderIsNetid ? "cornell" : "wcm")) ?? undefined;
+      // A netid holder may be a candidate under their WCM cwid: already listed, not offered.
+      if (holderPerson && holder!.candidates.some((c) => sameAs(holderPerson!, c))) holderPerson = undefined;
+      if (holderPerson && !found.includes(holderPerson)) found = [...found, holderPerson];
       // Which of these does ReCiter already know? A curator searching by name must be told
       // "this one is already in ReCiter" so they pick the identity that exists rather than
       // minting a duplicate of it — and for a Cornell person that also means surfacing the WCM
@@ -1028,10 +1077,11 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // The byline's institution outranks everything (owner rule, 2026-11-23).
       const score = (p: typeof found[number]) =>
         (campuses.has(p.source) ? 16 : 0) + (deptMatch(p) ? 8 : 0) + (known.has(p.id) || known.has(p.id.toLowerCase()) ? 4 : 0) + (p.active ? 2 : 0) + (p.exactName ? 1 : 0);
-      const people = found.map((p, i) => ({ p, i })).sort((a, b) => score(b.p) - score(a.p) || a.i - b.i).map((x) => x.p);
+      const ranked = found.map((p, i) => ({ p, i })).sort((a, b) => score(b.p) - score(a.p) || a.i - b.i).map((x) => x.p);
+      const people = holderPerson ? [holderPerson, ...ranked.filter((p) => p !== holderPerson)] : ranked;
       return res.send({
         configured: directoryConfigured(),
-        widened: widened && found.length ? widened : null,
+        widened: widenedHit,
         // How this list was built, for "Report a problem"; the page ignores it.
         debug: {
           campuses: [...campuses], wcmFirst, cornellFallbackUsed, perDirectory: stats,
@@ -1039,6 +1089,9 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
         },
         matches: people.map((p) => ({
           id: p.id, source: p.source, name: p.name, title: p.title, dept: p.dept,
+          // Display only: the client labels this row "ORCID holder". Picking it goes through the
+          // same off-candidate assign as any other hit.
+          orcidHolder: p === holderPerson && holder ? { orcid: holder.orcid, source: holder.source } : null,
           // The assembled legal name, which is not always what displayName carries: ED holds a
           // middle name the display form usually drops, and that is often the only thing telling
           // two same-named people apart — the exact case this box exists to serve. Sent only when

@@ -132,6 +132,25 @@ const ORCID_SOURCE_TEXT: Record<string, string> = {
   scholars: "confirmed in Scholars",
   affiliation_manager: "from the Cornell library's list",
   inferred: "inferred from accepted publications",
+  profile: "saved on the person's profile",
+};
+
+// Who holds the byline's ORCID iD, for the "Someone else" lookup: the person to offer first when
+// the producer did not propose them. `groups` are the mapping tables in trust order, each with
+// the identifiers it names for the iD. The first table that names anyone decides; if it names a
+// row candidate (already listed, with its ORCID chip) or more than one person, nobody is offered,
+// since a guess here would lead the list. Identifiers compare without case.
+export const pickOrcidHolder = (
+  groups: Array<{ source: string; ids: string[] }>, candidates: string[],
+): { id: string; source: string } | null => {
+  const cand = new Set(candidates.map((c) => c.toLowerCase()));
+  for (const { source, ids } of groups) {
+    const named = ids.filter((i, n) => i && ids.findIndex((j) => j.toLowerCase() === i.toLowerCase()) === n);
+    if (!named.length) continue;
+    if (named.length > 1 || cand.has(named[0].toLowerCase())) return null;
+    return { id: named[0], source };
+  }
+  return null;
 };
 export const orcidMatchTip = (orcid?: string | null, source?: string | null): string => {
   const o = (orcid || "").trim();
