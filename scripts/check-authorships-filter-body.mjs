@@ -127,6 +127,7 @@ const s = (patch) => ({ ...MOUNT, ...patch });
 const BODY_DELTA_NOTE = [
   'institutionBasis: pinned to "person" (was a user-facing select, deleted in §2.2)',
   "authorAffiliations: new, inserted after institutionBasis (ARTICLE AFFILIATION list)",
+  "hideOldPubs: new, appended last (the Hide before <year> toggle, on by default)",
 ];
 const applyBodyDelta = (before, state) => {
   const out = {};
@@ -135,6 +136,9 @@ const applyBodyDelta = (before, state) => {
     out[k] = k === "institutionBasis" ? "person" : v;
     if (k === "institutionBasis") out.authorAffiliations = state.selectedAuthorAffiliations ?? [];
   }
+  // currentBody fills unset keys from FILTER_DEFAULTS, so the reference does the same here.
+  const hideOldPubs = state.hideOldPubs ?? defaults.hideOldPubs;
+  if (hideOldPubs !== undefined) { delete out.hideOldPubs; out.hideOldPubs = hideOldPubs; }
   return out;
 };
 
@@ -231,7 +235,7 @@ const FLIP = {
   selectedAuthorAffiliations: ["nyp"],
   source: "pubmed", selectedPubTypes: ["Article"], dateFrom: "2001-01-01",
   dateTo: "2002-02-02", sort: "date", statusView: "conflicts", hideNoSuggestion: true, hideNoIdentity: true,
-  likeAuthor: "someone",
+  likeAuthor: "someone", hideOldPubs: false,
 };
 const baseBody = JSON.stringify(currentBody(SENSITIVITY_BASE));
 for (const k of keys) {

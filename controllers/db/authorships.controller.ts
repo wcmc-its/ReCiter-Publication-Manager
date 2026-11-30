@@ -29,7 +29,8 @@ import {
 import { DynamoDBClient, BatchGetItemCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { scheduleAnalysisRefresh } from "../analysisRefresh";
 import { getOrcidRecord, isOrcid } from "../../src/lib/orcidRecord";
-import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested } from "./authorshipQueueSql";
+import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested, pubYearFloorWhere, beforePubYearWhere } from "./authorshipQueueSql";
+import { QUEUE_MIN_PUB_YEAR } from "../../src/utils/authorshipRow";
 
 // Columns returned to the Authorships tab (one row per unassigned WCM authorship).
 // Multi-source: `source`/`external_id`/`pub_type`/`container_id` drive the Scopus lane
@@ -585,6 +586,11 @@ function buildWhere(body: any, absentCwids?: Set<string>): any {
       { top_cwid: null },
       { top_cwid: { [Op.notIn]: [...absentCwids] } },
     ] });
+  }
+  // hide rows published before QUEUE_MIN_PUB_YEAR (on by default in the UI). A plain SQL
+  // predicate like the two hides above, so the total and "Select all N matching" agree with it.
+  if (body.hideOldPubs) {
+    and.push(pubYearFloorWhere(QUEUE_MIN_PUB_YEAR));
   }
   // T5: "Show N others like this" — the structured, variant-tolerant complement to the
   // free-text search box just below. likeAuthor is the raw wcm_author of an anchor row (set by
@@ -2041,7 +2047,7 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
     const whereOpts = (w: any) => (hasInstitutions ? { where: w, include: instInclude } : { where: w });
     const groupCountAttr = hasInstitutions ? fn("COUNT", fn("DISTINCT", col("AuthorshipReview.id"))) : fn("COUNT", col("id"));
 
-    const [total, single, fullname, venuefit, orcid, duplicates, conflicts, byClass, byType, bySrc, byPub, byInstitution, byAuthorInstitution, lowScoringAccepts, highScoringRejects, hiddenNoSuggestion, hiddenNoIdentity] = await Promise.all([
+    const [total, single, fullname, venuefit, orcid, duplicates, conflicts, byClass, byType, bySrc, byPub, byInstitution, byAuthorInstitution, lowScoringAccepts, highScoringRejects, hiddenNoSuggestion, hiddenNoIdentity, oldPubs] = await Promise.all([
       models.AuthorshipReview.count(countOpts(where)),
       models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, { single_candidate: true }] })),
       models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, { single_candidate: true, top_given_match: "full" }] })),
@@ -2105,6 +2111,13 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       wantHideCounts && absentList.length
         ? models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideNoIdentity: false }, absentCwids), { top_cwid: { [Op.in]: absentList } }] }))
         : Promise.resolve(wantHideCounts ? 0 : undefined),
+      // Rows the "Hide before" toggle hides (or would hide), blind to its own box. Always
+      // computed, not opt-in like the two above: the toggle is on by default and its count is on
+      // screen, so the queue never drops rows without saying how many. A date window that
+      // already starts at or after the floor (the default "Last 2 years") makes it 0 for free.
+      String(body.dateFrom || "") >= `${QUEUE_MIN_PUB_YEAR}-01-01`
+        ? Promise.resolve(0)
+        : models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideOldPubs: false }, absentCwids), beforePubYearWhere(QUEUE_MIN_PUB_YEAR)] })),
     ]);
     const classes: Record<string, number> = {};
     (byClass as any[]).forEach((r) => { classes[r.classification] = Number(r.n); });
@@ -2138,6 +2151,7 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       reports: { lowScoringAccepts, highScoringRejects },
       // Absent (undefined drops from JSON) unless asked for — the client shows "—", never a stale 0.
       hidden: wantHideCounts ? { noSuggestion: hiddenNoSuggestion, noIdentity: hiddenNoIdentity } : undefined,
+      oldPubs,
     });
   } catch (e) {
     console.log(e);
