@@ -38,7 +38,7 @@ import type { FeedbackTarget, TriggerPlace } from "../../../utils/authorshipsCap
 import {
   bylineParts, compareHint, fgLine, formatRowDate, ioBadge, ioBand as ioBandOf, ioScoreText, rankCandidates, roleLine, shareLine,
   confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, cornellRoles, directoryRole, emptyState, isDeliberateClick, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
-  deptLabel, venueFitMarker, venuePointsTip, venuePointsTo,
+  deptLabel, venueFitMarker, venuePointsTip, venuePointsTo, QUEUE_MIN_PUB_YEAR,
 } from "../../../utils/authorshipRow";
 
 // ---- types ---------------------------------------------------------------
@@ -312,6 +312,8 @@ interface Summary {
   // How many rows each Hide box hides (4b). ABSENT unless the request carried
   // `includeHideCounts: true`, same contract as authorInstitutions.
   hidden?: { noSuggestion: number; noIdentity: number };
+  // Rows the "Hide before" toggle hides, or would hide when it is off. Always present.
+  oldPubs?: number;
   // The canned reports' row counts — the ONE field POST /api/db/authorships/summary gained for
   // them, and the only thing they need from this endpoint. Undefined until the first summary
   // response lands, which is why the reports menu reserves the width of its count column
@@ -545,6 +547,8 @@ interface AuthorshipFilters {
   hideNoSuggestion: boolean;
   hideNoIdentity: boolean;
   likeAuthor: string;
+  // Hide rows published before QUEUE_MIN_PUB_YEAR. ON by default; the toggle shows its count.
+  hideOldPubs: boolean;
 }
 
 const DEFAULT_DATE_PRESET = "24m";                       // "Last 2 years" (HANDOFF §2.4)
@@ -594,6 +598,7 @@ const FILTER_DEFAULTS: AuthorshipFilters = {
   statusView: "open",
   hideNoSuggestion: false, hideNoIdentity: false,
   likeAuthor: "",
+  hideOldPubs: true,
 };
 
 // What the page mounts with. Phase 3 adopts HANDOFF §2.4's defaults wholesale, so this is now
@@ -685,6 +690,7 @@ const LIKE_WIDEN_PATCH: Partial<AuthorshipFilters> = {
   dateFrom: "", dateTo: "",
   statusView: "open",
   hideNoSuggestion: false, hideNoIdentity: false,
+  hideOldPubs: false,
 };
 
 // Two filter values are "the same" when a write of one over the other is a no-op. Arrays are
@@ -803,6 +809,8 @@ const buildFilterBody = (f: AuthorshipFilters) => ({
   hideNoSuggestion: f.hideNoSuggestion,
   hideNoIdentity: f.hideNoIdentity,
   likeAuthor: f.likeAuthor,
+  // Last, so every body captured before it existed still matches byte for byte.
+  hideOldPubs: f.hideOldPubs,
 });
 
 // The body POST /api/db/authorships/summary gets. Derived from buildFilterBody by REMOVAL, not
@@ -876,6 +884,8 @@ const filterChips = (f: AuthorshipFilters, datePreset: string): FilterChip[] => 
     out.push({ id: "date", label: `Date: ${DATE_PRESET_LABEL[datePreset] || datePreset}`, patch: {}, preset: DEFAULT_DATE_PRESET });
   if (f.hideNoSuggestion) out.push({ id: "hideNoSuggestion", label: "Hiding no suggested identity", patch: { hideNoSuggestion: false } });
   if (f.hideNoIdentity) out.push({ id: "hideNoIdentity", label: "Hiding no ReCiter identity", patch: { hideNoIdentity: false } });
+  // Off-default is OFF here: the queue is showing the old rows it normally hides.
+  if (!f.hideOldPubs) out.push({ id: "oldPubs", label: `Showing before ${QUEUE_MIN_PUB_YEAR}`, patch: { hideOldPubs: true } });
   // The search box is NOT a chip (the prototype's chipsFor never listed it): the box itself
   // shows what is typed, and a chip repeating it only crowded the row. "Reset all" still clears it.
   // likeAuthor ("Show N others like this") has no counterpart in the mockup, which never saw
@@ -900,6 +910,7 @@ const REPORT_HIDDEN_CHIP_IDS = new Set([
   "class",              // lane + classification are producer match-quality axes, review-only
   "hideNoSuggestion",   // vacuous — the report INNER JOINs identity, so every row has one
   "hideNoIdentity",     // same
+  "oldPubs",            // the report reads person_article, not authorship_review.entrez_date
   "like",               // likeAuthor keys off authorship_review.wcm_author
 ]);
 const isChipHiddenByReport = (id: string): boolean =>
@@ -1533,7 +1544,7 @@ const AuthorshipsTabs = () => {
   const {
     lane, classification, search, selectedTypes, selectedInstitutions, selectedAuthorAffiliations,
     source, selectedPubTypes, dateFrom, dateTo, sort, statusView,
-    hideNoSuggestion, hideNoIdentity, likeAuthor,
+    hideNoSuggestion, hideNoIdentity, likeAuthor, hideOldPubs,
   } = filters;
 
   // The single writer. Returns the SAME object when nothing actually changes, so re-picking the
@@ -3470,6 +3481,27 @@ const AuthorshipsTabs = () => {
               isChecked={(v) => (v === "noSuggestion" ? hideNoSuggestion : hideNoIdentity)}
               onPick={(v) => (v === "noSuggestion" ? setHideNoSuggestion((x) => !x) : setHideNoIdentity((x) => !x))}
               onClear={() => patchFilters({ hideNoSuggestion: false, hideNoIdentity: false })} />
+          )}
+          {/* On by default, so it sits in the row with its count rather than inside a popover:
+              the curator sees how many old rows are held back and brings them in with one click. */}
+          {!reportHides("oldPubs") && (
+            <button type="button" role="checkbox" aria-checked={hideOldPubs}
+              onClick={() => patchFilters({ hideOldPubs: !hideOldPubs })}
+              title={`Rows dated before ${QUEUE_MIN_PUB_YEAR} are left out of the queue. Rows with no date are always shown.`}
+              style={{ display: "flex", alignItems: "center", gap: 6, font: "inherit", fontSize: 12.5, border: 0, background: "none", padding: "0 4px", color: "var(--pm-slate)", cursor: "pointer" }}>
+              <span style={{
+                width: 14, height: 14, boxSizing: "border-box", borderRadius: 3, display: "grid", placeItems: "center", flexShrink: 0,
+                border: `1.5px solid ${hideOldPubs ? "var(--pm-slate)" : "var(--pm-muted-foreground)"}`,
+                background: hideOldPubs ? "var(--pm-slate-tint)" : "#fff",
+              }}>
+                {hideOldPubs && <IconCheck size={10} style={{ strokeWidth: 3 }} />}
+              </span>
+              <span>Hide before {QUEUE_MIN_PUB_YEAR}</span>
+              <span style={{ color: "var(--pm-muted-foreground)", fontVariantNumeric: "tabular-nums" }}>
+                {summaryFor === summaryBody && summary?.oldPubs != null
+                  ? `${summary.oldPubs.toLocaleString()} ${hideOldPubs ? "hidden" : "shown"}` : "—"}
+              </span>
+            </button>
           )}
           {datePreset === "custom" && (
             <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, color: "var(--pm-muted-foreground)" }}>

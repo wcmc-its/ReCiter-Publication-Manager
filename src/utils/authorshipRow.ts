@@ -208,6 +208,11 @@ export const shortInstitution = (inst?: string | null): string => {
 export const roleLine = (type?: string | null, dept?: string | null, inst?: string | null): string =>
   [type, dept, shortInstitution(inst)].map((x) => (x || "").trim()).filter(Boolean).join(" · ");
 
+// The /authorships queue hides rows published before this year by default (the "Hide before"
+// toggle, body key hideOldPubs). A problem report found decades-old papers crowding the review
+// queue. Kept here, not with the SQL helpers, because the page's toggle label reads it too.
+export const QUEUE_MIN_PUB_YEAR = 1980;
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // "2025-10-13" (or a full ISO timestamp) → "2025 Oct 13", the prototype's date form. Anything
