@@ -6,8 +6,8 @@ import { orcidLaneBulkWhere } from '../controllers/db/authorshipQueueSql.ts'
 import {
     ioBand, ioBadgeText, ioBadge, shortInstitution, roleLine, formatRowDate,
     splitAffiliation, sourceBadgeText, shortcutsLine, parkedNote,
-    ioScoreText, fgLine, bylineParts, rankCandidates, confidenceLevel, confidenceTip, CONFIDENCE_HIGH, CONFIDENCE_MEDIUM, compareHint, shareLine, venueFitBand, orcidMatchTip, topOrcidSource, orcidLaneBulkOk, isDeliberateClick,
-    deptLabel, venueFitRatio, venueFitMarker, directoryRole, netidAfterPaper, venueFitTip, venuePointsTo, venuePointsTip, VENUE_POINTS_GAP,
+    ioScoreText, fgLine, bylineParts, rankCandidates, confidenceLevel, confidenceTip, CONFIDENCE_HIGH, CONFIDENCE_MEDIUM, compareHint, shareLine, venueFitBand, orcidMatchTip, topOrcidSource, orcidLaneBulkOk, isDeliberateClick, pickOrcidHolder,
+    deptLabel, venueFitRatio, venueFitMarker, directoryRole, netidAfterPaper, venueFitTip, venuePointsTo, venuePointsTip, VENUE_POINTS_GAP, cornellRoles,
 } from '../src/utils/authorshipRow.ts'
 
 test('ioBand uses the page bands (90 / 50)', () => {
@@ -231,14 +231,15 @@ test('rankCandidates: ORCID match, then confidence, none last, ties in the given
     assert.deepEqual(rankCandidates([]), [])
 })
 
-test('confidenceLevel and confidenceTip: High from 0.5, Medium from 0.25, nothing without a number', () => {
-    assert.equal(CONFIDENCE_HIGH, 0.5)
-    assert.equal(CONFIDENCE_MEDIUM, 0.25)
+test('confidenceLevel and confidenceTip: High from 0.8, Medium from 0.5, nothing without a number', () => {
+    assert.equal(CONFIDENCE_HIGH, 0.8)
+    assert.equal(CONFIDENCE_MEDIUM, 0.5)
     assert.equal(confidenceLevel(1), 'High')
-    assert.equal(confidenceLevel(0.5), 'High')
-    assert.equal(confidenceLevel(0.499), 'Medium')
-    assert.equal(confidenceLevel(0.25), 'Medium')
-    assert.equal(confidenceLevel(0.249), 'Low')
+    assert.equal(confidenceLevel(0.8), 'High')
+    assert.equal(confidenceLevel(0.799), 'Medium')
+    assert.equal(confidenceLevel(0.54), 'Medium') // initial-only match in a cohort of two
+    assert.equal(confidenceLevel(0.5), 'Medium')
+    assert.equal(confidenceLevel(0.499), 'Low')
     assert.equal(confidenceLevel(0), 'Low')
     assert.equal(confidenceLevel(null), null)
     assert.equal(confidenceLevel(undefined), null)
@@ -373,6 +374,14 @@ test('directoryRole names Cornell roles instead of the campus marker; WCM is unc
     assert.equal(directoryRole(undefined), '')
 })
 
+test('cornellRoles names stored Cornell roles in a stable order, ignoring the campus marker and WCM slugs', () => {
+    assert.equal(cornellRoles(['cornell-retiree', 'cornell-ithaca', 'employee-exempt', 'cornell-emeritus', 'cornell-emeritus']), 'emeritus, retiree')
+    assert.equal(cornellRoles(['cornell-retired-faculty', 'cornell-emeritus']), 'emeritus, retired faculty')
+    assert.equal(cornellRoles(['cornell-ithaca']), '')
+    assert.equal(cornellRoles(['academic-faculty']), '')
+    assert.equal(cornellRoles(undefined), '')
+})
+
 test('netidAfterPaper flags a Cornell NetID created a year or more after the paper', () => {
     const c = (created) => ({ source: 'cornell', created })
     assert.equal(netidAfterPaper(c('2026-04-03'), '2022-04-07'), 'NetID 3 years after paper')
@@ -383,4 +392,25 @@ test('netidAfterPaper flags a Cornell NetID created a year or more after the pap
     assert.equal(netidAfterPaper({ source: 'wcm', created: '2026-04-03' }, '2022-04-07'), '')
     assert.equal(netidAfterPaper(c(null), '2022-04-07'), '')
     assert.equal(netidAfterPaper(c('2026-04-03'), null), '')
+})
+
+test('pickOrcidHolder: first table that names anyone decides; candidates and ties offer nobody', () => {
+    const g = (scholars, profile, cornell) => [
+        { source: 'scholars', ids: scholars }, { source: 'profile', ids: profile },
+        { source: 'affiliation_manager', ids: cornell },
+    ]
+    // Nobody names the iD.
+    assert.equal(pickOrcidHolder(g([], [], []), ['abc1001']), null)
+    // The holder is not a candidate: offered, from the most trusted table that names them.
+    assert.deepEqual(pickOrcidHolder(g([], ['zzz9001'], ['xyz12']), ['abc1001']), { id: 'zzz9001', source: 'profile' })
+    // The same person twice in one table (case differs) is one holder.
+    assert.deepEqual(pickOrcidHolder(g(['zzz9001', 'ZZZ9001'], [], []), []), { id: 'zzz9001', source: 'scholars' })
+    // Already a candidate (case-insensitively): the candidate row carries the ORCID chip already.
+    assert.equal(pickOrcidHolder(g(['ZZZ9001'], [], []), ['zzz9001']), null)
+    // Two people for one iD in the deciding table: no guess, and a lower table does not break the tie.
+    assert.equal(pickOrcidHolder(g(['zzz9001', 'zzz9002'], ['abc1001'], []), []), null)
+    // Blank ids are ignored.
+    assert.deepEqual(pickOrcidHolder(g([''], [], ['xyz12']), []), { id: 'xyz12', source: 'affiliation_manager' })
+    assert.equal(orcidMatchTip('0000-0000-0000-0000', 'profile'),
+        "The byline ORCID 0000-0000-0000-0000 is on file for this person (saved on the person's profile)")
 })

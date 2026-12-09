@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Sequelize, Op } from 'sequelize'
 import { conflictIdentities, conflictKeep, emptyState } from '../src/utils/authorshipRow.ts'
-import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested } from '../controllers/db/authorshipQueueSql.ts'
+import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested, pubYearFloorWhere, beforePubYearWhere } from '../controllers/db/authorshipQueueSql.ts'
+import { QUEUE_MIN_PUB_YEAR } from '../src/utils/authorshipRow.ts'
 
 test('conflictIdentities lists the proposed identity, then each person who accepted it', () => {
     const ids = conflictIdentities({
@@ -130,4 +131,12 @@ test('SORTS: every sort ends on the unique id, in the direction of the key befor
         const k = sortKeys(sort)
         assert.equal(k[k.length - 1], `id ${k[k.length - 2].split(' ')[1]}`, sort)
     }
+})
+
+// The "Hide before" toggle: undated rows are kept (and never counted as hidden), and the floor
+// is the one constant the page's label reads.
+test('pubYearFloorWhere keeps undated rows and hides only rows dated before the floor', () => {
+    assert.equal(QUEUE_MIN_PUB_YEAR, 1980)
+    assert.equal(whereSql(pubYearFloorWhere(QUEUE_MIN_PUB_YEAR)), "(`entrez_date` IS NULL OR `entrez_date` >= '1980-01-01')")
+    assert.equal(whereSql(beforePubYearWhere(QUEUE_MIN_PUB_YEAR)), "`entrez_date` < '1980-01-01'")
 })

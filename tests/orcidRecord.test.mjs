@@ -1,7 +1,7 @@
 // Unit tests for src/lib/orcidRecord.ts (the opened /authorships row's ORCID panel). Run with `npm test`.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { familyOnByline, getOrcidRecord, isCornellOrg, isOrcid, parseOrcidRecord, primaryFromRedirect, yearsText } from '../src/lib/orcidRecord.ts'
+import { cornellButUnheld, familyOnByline, getOrcidRecord, isCornellOrg, isOrcid, parseOrcidRecord, primaryFromRedirect, yearsText } from '../src/lib/orcidRecord.ts'
 
 const A = '0000-0002-1825-0097', B = '0000-0001-5109-3700'
 const y = (v) => (v ? { year: { value: String(v) } } : null)
@@ -69,4 +69,14 @@ test('fetch: merged iD is followed by iD only, never to another host; cached; fa
     await assert.rejects(getOrcidRecord(B, async () => new Response(new Uint8Array(9_000_000), { status: 200 })), /too large/)
     assert.equal((await getOrcidRecord(B, async () => ok())).orcid, B)
     assert.equal(await getOrcidRecord('0000-0002-1694-233X', async () => new Response('', { status: 409 })), null)
+})
+
+test('cornellButUnheld: a Cornell record nobody here holds is flagged', () => {
+    const r = parseOrcidRecord(A, A, rec)
+    assert.equal(cornellButUnheld(r, false), true)
+    assert.equal(cornellButUnheld(r, true), false)
+    assert.equal(cornellButUnheld({ affiliations: [{ kind: 'education', org: 'Weill Cornell Medicine', dept: '', role: '', start: 2010, end: 2014 }] }, false), true)
+    assert.equal(cornellButUnheld(parseOrcidRecord(A, A, { 'activities-summary': { employments: { 'affiliation-group': [aff('employment', 'Old U', 2001, 2005)] } } }), false), false)
+    assert.equal(cornellButUnheld(parseOrcidRecord(A, A, {}), false), false)
+    assert.equal(cornellButUnheld(null, false), false)
 })

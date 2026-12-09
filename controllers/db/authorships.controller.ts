@@ -14,21 +14,23 @@ import {
 import { getRejectedPmidsByCwid, getKnownPmidsByCwid } from "../../src/lib/goldStandardRejections";
 import { assignGate, canonicalCwid, homonymRejections, toCanonicalCwid } from "../../src/lib/assignGate";
 import { parseCwid } from "../../src/utils/canonicalCwid";
+import { mayReviewToken, orcidForms } from "../../src/lib/authorshipFeedback";
 import { LOCAL_ONLY_MARKER, noteHasLocalOnlyMarker, isLocalOnlyNote } from "../../src/lib/localOnlyMarker";
 import { authorKey } from "../../src/lib/bulkAssign";
-import { dropMiddleInitials } from "../../src/utils/authorshipRow";
+import { dropMiddleInitials, pickOrcidHolder } from "../../src/utils/authorshipRow";
 import { externalSourceLabel, isExternalSource, openalexWorkId } from "../../src/lib/externalSource";
 import { storedConflictJson } from "../../src/lib/acceptConflictMatches";
 import {
   lookupDirectoryPerson, searchDirectoryPeople, directoryIdentityPayload, directoryConfigured, cornellFallback,
   affiliationDeptMatch, bylineCampuses,
   retiredCwidIndex,
-  type DirectoryPerson,
+  type DirectoryPerson, type DirectorySearchStats,
 } from "../../src/lib/directory";
 import { DynamoDBClient, BatchGetItemCommand, GetItemCommand } from "@aws-sdk/client-dynamodb";
 import { scheduleAnalysisRefresh } from "../analysisRefresh";
 import { getOrcidRecord, isOrcid } from "../../src/lib/orcidRecord";
-import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested } from "./authorshipQueueSql";
+import { SORTS, precisionWhere, orcidLaneBulkWhere, notSuggested, pubYearFloorWhere, beforePubYearWhere } from "./authorshipQueueSql";
+import { QUEUE_MIN_PUB_YEAR } from "../../src/utils/authorshipRow";
 
 // Columns returned to the Authorships tab (one row per unassigned WCM authorship).
 // Multi-source: `source`/`external_id`/`pub_type`/`container_id` drive the Scopus lane
@@ -457,6 +459,9 @@ function isRowOpenForLike(r: any): boolean {
 
 const ABSENT_CWID_TTL_MS = 5 * 60 * 1000;
 let absentCwidCache: { set: Set<string>; expires: number } | null = null;
+/** This pod's copy, for a problem report's run context: it decides which rows hideNoIdentity hides. */
+export const absentCwidCacheInfo = () => absentCwidCache &&
+  { size: absentCwidCache.set.size, ageMs: Date.now() - (absentCwidCache.expires - ABSENT_CWID_TTL_MS) };
 
 // Which proposed-identity cwids across the OPEN queue have no ReCiter identity at all — the
 // set hideNoIdentity hides. A given cwid can be top_cwid on hundreds of open rows, so resolving
@@ -581,6 +586,11 @@ function buildWhere(body: any, absentCwids?: Set<string>): any {
       { top_cwid: null },
       { top_cwid: { [Op.notIn]: [...absentCwids] } },
     ] });
+  }
+  // hide rows published before QUEUE_MIN_PUB_YEAR (on by default in the UI). A plain SQL
+  // predicate like the two hides above, so the total and "Select all N matching" agree with it.
+  if (body.hideOldPubs) {
+    and.push(pubYearFloorWhere(QUEUE_MIN_PUB_YEAR));
   }
   // T5: "Show N others like this" — the structured, variant-tolerant complement to the
   // free-text search box just below. likeAuthor is the raw wcm_author of an anchor row (set by
@@ -949,6 +959,33 @@ async function identityPrimaryName(uid: string): Promise<string> {
     .map((v) => String(v || "").trim()).filter(Boolean).join(" ");
 }
 
+// Who holds this row's byline ORCID iD, by the mapping tables ReCiterDB keeps, in trust order:
+// Scholars-confirmed, saved on the person's profile here, the Cornell library's list, then
+// pubsource_orcid_person (the same tables "Report a problem" snapshots). pickOrcidHolder decides;
+// null when a candidate already holds it. Read-only and fails open per table: a table missing
+// on a dev database costs only that table's answer, never the name search.
+async function orcidHolder(rowId: number): Promise<{ id: string; source: string; orcid: string; candidates: string[] } | null> {
+  const row: any = await models.AuthorshipReview.findByPk(rowId, {
+    attributes: ["id", "byline_orcid", "top_cwid", "candidate_cwids_json"], raw: true }).catch(() => null);
+  const forms = orcidForms(row?.byline_orcid);
+  if (!forms.length) return null;
+  const ids = (sql: string) => sequelize.query(sql, { replacements: { forms }, type: QueryTypes.SELECT })
+    .then((rows: any[]) => rows.map((r) => String(r.id || "")))
+    .catch((e) => { console.warn("[orcidHolder]", e?.message); return [] as string[]; });
+  const [scholars, profile, cornell, pubsource] = await Promise.all([
+    ids("SELECT cwid AS id FROM scholar_active WHERE orcid IN (:forms) AND has_confirmed_orcid = 1 LIMIT 5"),
+    ids("SELECT personIdentifier AS id FROM admin_orcid WHERE orcid IN (:forms) LIMIT 5"),
+    ids("SELECT netid AS id FROM cornell_pub_orcid_mapping WHERE orcid IN (:forms) LIMIT 5"),
+    ids("SELECT personIdentifier AS id FROM pubsource_orcid_person WHERE orcid IN (:forms) AND personIdentifierType = 'CWID' LIMIT 5"),
+  ]);
+  const candidates = candidateCwidsFromRow(row);
+  const pick = pickOrcidHolder([
+    { source: "scholars", ids: scholars }, { source: "profile", ids: profile },
+    { source: "affiliation_manager", ids: cornell }, { source: "pubsource", ids: pubsource },
+  ], candidates);
+  return pick && { ...pick, orcid: forms[0], candidates };
+}
+
 // POST /api/db/authorships/lookup — read-only cwid lookup behind the bulk-assign confirm
 // dialog (B-8). This is the upgrade path this file's own case "assign" comment named ahead of
 // time ("add GET /api/db/authorships/lookup?cwid= over the same identityLabel()"): a curator
@@ -978,6 +1015,9 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // The byline's own affiliation string, when the client has one. Read-only ranking input:
       // it is tokenised and compared, never sent to a directory or written anywhere.
       const affil = String(req.body?.affil || "").slice(0, 500);
+      // The row the lookup is for, when the client sends it: its byline iD's holder is offered.
+      const rowId = Number(req.body?.id);
+      const holderP = Number.isInteger(rowId) && rowId > 0 ? orcidHolder(rowId) : Promise.resolve(null);
       // `auto` marks the routine lookup a weak row fires on expand (no candidate, or none at
       // the full given-name tier), as opposed to a name the curator typed. Routine = WCM ED
       // first; Cornell (Ithaca) only when WCM has no strong hit -- nobody in the byline's
@@ -992,10 +1032,15 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // Cornell there, because "Population Medicine" matches every WCM "Medicine" dept.
       const campuses = bylineCampuses(affil);
       const wcmFirst = auto && !campuses.has("cornell");
+      let stats: DirectorySearchStats = {};
+      let cornellFallbackUsed = false;
       const searchFor = async (term: string) => {
-        let hits = await searchDirectoryPeople(term, 8, true, affil, wcmFirst ? { cornell: false } : {}, rosterFill);
+        stats = {};
+        cornellFallbackUsed = false;
+        let hits = await searchDirectoryPeople(term, 8, true, affil, wcmFirst ? { cornell: false } : {}, rosterFill, stats);
         if (wcmFirst && cornellFallback(hits, affil)) {
-          hits = [...hits, ...await searchDirectoryPeople(term, 8, true, affil, { wcm: false }, rosterFill)];
+          cornellFallbackUsed = true;
+          hits = [...hits, ...await searchDirectoryPeople(term, 8, true, affil, { wcm: false }, rosterFill, stats)];
         }
         return hits;
       };
@@ -1004,6 +1049,25 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // ponytail: one extra LDAP round-trip only on an empty answer with a middle initial.
       const widened = found.length === 0 ? dropMiddleInitials(q) : null;
       if (widened) found = await searchFor(widened);
+      const widenedHit = widened && found.length ? widened : null;
+      // The byline iD's known holder leads the list, found by identifier when the name search
+      // missed them. Not offered when the directory does not know the identifier: a bare id
+      // with no name is no better than the curator typing it.
+      const holder = await holderP;
+      const sameAs = (p: DirectoryPerson, id: string) =>
+        [p.id, p.wcmCwid, p.alsoId, p.netid].some((x) => x && x.toLowerCase() === id.toLowerCase());
+      // The Cornell library's list holds netids, every other source cwids. Match each only to
+      // its own kind, so a netid never lands on a WCM uid spelled the same.
+      const holderIsNetid = holder?.source === "affiliation_manager";
+      const isHolder = (p: DirectoryPerson, id: string) => {
+        const own = holderIsNetid ? (p.source === "cornell" ? p.id : p.netid) : (p.source === "wcm" ? p.id : p.wcmCwid);
+        return !!own && own.toLowerCase() === id.toLowerCase();
+      };
+      let holderPerson = holder ? found.find((p) => isHolder(p, holder.id)) : undefined;
+      if (holder && !holderPerson) holderPerson = (await lookupDirectoryPerson(holder.id, holderIsNetid ? "cornell" : "wcm")) ?? undefined;
+      // A netid holder may be a candidate under their WCM cwid: already listed, not offered.
+      if (holderPerson && holder!.candidates.some((c) => sameAs(holderPerson!, c))) holderPerson = undefined;
+      if (holderPerson && !found.includes(holderPerson)) found = [...found, holderPerson];
       // Which of these does ReCiter already know? A curator searching by name must be told
       // "this one is already in ReCiter" so they pick the identity that exists rather than
       // minting a duplicate of it — and for a Cornell person that also means surfacing the WCM
@@ -1019,12 +1083,21 @@ export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResp
       // The byline's institution outranks everything (owner rule, 2026-11-23).
       const score = (p: typeof found[number]) =>
         (campuses.has(p.source) ? 16 : 0) + (deptMatch(p) ? 8 : 0) + (known.has(p.id) || known.has(p.id.toLowerCase()) ? 4 : 0) + (p.active ? 2 : 0) + (p.exactName ? 1 : 0);
-      const people = found.map((p, i) => ({ p, i })).sort((a, b) => score(b.p) - score(a.p) || a.i - b.i).map((x) => x.p);
+      const ranked = found.map((p, i) => ({ p, i })).sort((a, b) => score(b.p) - score(a.p) || a.i - b.i).map((x) => x.p);
+      const people = holderPerson ? [holderPerson, ...ranked.filter((p) => p !== holderPerson)] : ranked;
       return res.send({
         configured: directoryConfigured(),
-        widened: widened && found.length ? widened : null,
+        widened: widenedHit,
+        // How this list was built, for "Report a problem"; the page ignores it.
+        debug: {
+          campuses: [...campuses], wcmFirst, cornellFallbackUsed, perDirectory: stats,
+          scores: people.map(score), exactName: people.map((p) => !!p.exactName),
+        },
         matches: people.map((p) => ({
           id: p.id, source: p.source, name: p.name, title: p.title, dept: p.dept,
+          // Display only: the client labels this row "ORCID holder". Picking it goes through the
+          // same off-candidate assign as any other hit.
+          orcidHolder: p === holderPerson && holder ? { orcid: holder.orcid, source: holder.source } : null,
           // The assembled legal name, which is not always what displayName carries: ED holds a
           // middle name the display form usually drops, and that is often the only thing telling
           // two same-named people apart — the exact case this box exists to serve. Sent only when
@@ -2027,7 +2100,7 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
     const whereOpts = (w: any) => (hasInstitutions ? { where: w, include: instInclude } : { where: w });
     const groupCountAttr = hasInstitutions ? fn("COUNT", fn("DISTINCT", col("AuthorshipReview.id"))) : fn("COUNT", col("id"));
 
-    const [total, single, fullname, venuefit, orcid, duplicates, conflicts, byClass, byType, bySrc, byPub, byInstitution, byAuthorInstitution, lowScoringAccepts, highScoringRejects, hiddenNoSuggestion, hiddenNoIdentity] = await Promise.all([
+    const [total, single, fullname, venuefit, orcid, duplicates, conflicts, byClass, byType, bySrc, byPub, byInstitution, byAuthorInstitution, lowScoringAccepts, highScoringRejects, hiddenNoSuggestion, hiddenNoIdentity, oldPubs] = await Promise.all([
       models.AuthorshipReview.count(countOpts(where)),
       models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, { single_candidate: true }] })),
       models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, { single_candidate: true, top_given_match: "full" }] })),
@@ -2091,6 +2164,13 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       wantHideCounts && absentList.length
         ? models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideNoIdentity: false }, absentCwids), { top_cwid: { [Op.in]: absentList } }] }))
         : Promise.resolve(wantHideCounts ? 0 : undefined),
+      // Rows the "Hide before" toggle hides (or would hide), blind to its own box. Always
+      // computed, not opt-in like the two above: the toggle is on by default and its count is on
+      // screen, so the queue never drops rows without saying how many. A date window that
+      // already starts at or after the floor (the default "Last 2 years") makes it 0 for free.
+      String(body.dateFrom || "") >= `${QUEUE_MIN_PUB_YEAR}-01-01`
+        ? Promise.resolve(0)
+        : models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideOldPubs: false }, absentCwids), beforePubYearWhere(QUEUE_MIN_PUB_YEAR)] })),
     ]);
     const classes: Record<string, number> = {};
     (byClass as any[]).forEach((r) => { classes[r.classification] = Number(r.n); });
@@ -2124,6 +2204,7 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       reports: { lowScoringAccepts, highScoringRejects },
       // Absent (undefined drops from JSON) unless asked for — the client shows "—", never a stale 0.
       hidden: wantHideCounts ? { noSuggestion: hiddenNoSuggestion, noIdentity: hiddenNoIdentity } : undefined,
+      oldPubs,
     });
   } catch (e) {
     console.log(e);
@@ -2324,7 +2405,7 @@ export const authorshipPriorNames = async (req: NextApiRequest, res: NextApiResp
     // name" gets reported when the matcher was in fact right. The client renders the pair
     // only when they differ, so the common case stays quiet.
     const identityRows: any[] = await models.Identity.findAll({
-      attributes: ["cwid", "givenName", "middleName", "surname", "primaryTitle", "primaryAcademicDivision"],
+      attributes: ["cwid", "givenName", "middleName", "surname", "primaryTitle", "primaryAcademicDepartment", "primaryAcademicDivision"],
       where: { cwid: { [Op.in]: cwids } }, raw: true,
     });
     const personRows: any[] = await models.Person.findAll({
@@ -2333,7 +2414,7 @@ export const authorshipPriorNames = async (req: NextApiRequest, res: NextApiResp
     });
     const pubName = new Map<string, string>(personRows.map((p) => [String(p.personIdentifier),
       [p.firstName, p.middleName, p.lastName].map((x) => String(x || "").trim()).filter(Boolean).join(" ")]));
-    const identity: Record<string, { legalName?: string; publishingName?: string; title?: string; division?: string }> = {};
+    const identity: Record<string, { legalName?: string; publishingName?: string; title?: string; dept?: string; division?: string; roles?: string[] }> = {};
     for (const r of identityRows) {
       const cw = String(r.cwid);
       const legal = [r.givenName, r.middleName, r.surname].map((x) => String(x || "").trim()).filter(Boolean).join(" ");
@@ -2341,9 +2422,19 @@ export const authorshipPriorNames = async (req: NextApiRequest, res: NextApiResp
         legalName: legal || undefined,
         publishingName: pubName.get(cw) || undefined,
         title: String(r.primaryTitle || "").trim() || undefined,
+        dept: String(r.primaryAcademicDepartment || "").trim() || undefined,
         division: String(r.primaryAcademicDivision || "").trim() || undefined,
       };
     }
+    // Stored Cornell roles (cornell-emeritus, cornell-retiree, ...) — the
+    // card's only description of an Ithaca person whose directory entry has lost title and
+    // department. Cornell slugs only: WCM's person_person_type slugs ("employee-exempt") are not
+    // the card's person_type label and would read as noise beside it.
+    const roleRows: any[] = await sequelize.query(
+      "SELECT personIdentifier AS cwid, personType AS t FROM person_person_type " +
+      "WHERE personIdentifier IN (:cwids) AND personType LIKE 'cornell-%'",
+      { replacements: { cwids }, type: QueryTypes.SELECT });
+    for (const r of roleRows) ((identity[String(r.cwid)] ||= {}).roles ||= []).push(String(r.t));
 
     // ---- record shape: counts, years, journals, rejected bylines (UI refresh 4d-2) --------
     // Three grouped reads on the (personIdentifier, …) index. `pending` is every assertion that
@@ -2608,9 +2699,7 @@ async function resolveCurator(req: NextApiRequest): Promise<{ userID?: number; c
   if (!token) return {};
   // Same rule as the /authorships page in src/middleware.ts: Curator_All or Superuser only.
   // The api key is public, so without this any signed-in user could curate anyone here.
-  let roles: any[] = [];
-  try { roles = JSON.parse(token.userRoles || "[]"); } catch { roles = []; }
-  const mayReview = Array.isArray(roles) && roles.some((r: any) => r?.roleLabel === "Curator_All" || r?.roleLabel === "Superuser");
+  const mayReview = mayReviewToken(token);
   const cwid: string | undefined = token.username ? String(token.username) : undefined;
   let userID: number | undefined = token.databaseUser?.userID;
   if (!userID && cwid) {
@@ -2975,6 +3064,12 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
     const row: any = await models.AuthorshipReview.findByPk(id);
     if (!row) return res.status(404).send("Authorship not found");
 
+    // The state this action is about to overwrite; nothing else holds it once the write lands.
+    const before = {
+      status: row.status, resolution_cwid: row.resolution_cwid, resolved_at: row.resolved_at,
+      reviewer: row.reviewer, note: row.note, top_cwid: row.top_cwid, matched_pmid_verdict: row.matched_pmid_verdict,
+    };
+
     const isExternal = isExternalSource(row);
     const pmid = row.pmid != null ? Number(row.pmid) : null;
     // Canonical, like every write below it: a producer-baked `Abl9002` must hit the same
@@ -2989,7 +3084,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
         // JSON (not plain text) so the client can route this into the inline conflict banner
         // and silently refetch the row instead of the generic "nothing was saved" toast — see
         // the card predicate at AuthorshipsTabs.tsx (isMulti) and the kind dispatch below it.
-        if (!row.single_candidate) return res.status(409).json({ code: "MULTI_CANDIDATE", message: "Multiple candidates — use \"Pick one\" to assign" });
+        if (!row.single_candidate) return res.status(409).json({ code: "MULTI_CANDIDATE", message: "Multiple candidates — use \"Pick one\" to assign", before });
         // RETIRED CWID, the single-candidate half of the same block case "assign" applies. This
         // path never sees a client-supplied cwid — it accepts the row's own top_cwid — but the
         // producer baked that months ago and ED has retired it since (63 open rows on the
@@ -3039,7 +3134,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
           if (out.kind === "warning") {
             // As the Java path below: the WARNING leaves the open queue for "Possible duplicates".
             await models.AuthorshipReview.update(parkedConflict(row, cwid, out.dup), { where: { id } });
-            return res.status(409).json({ message: out.dup.message, matches: out.dup.matches });
+            return res.status(409).json({ message: out.dup.message, matches: out.dup.matches, before });
           }
           break;
         }
@@ -3054,7 +3149,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
               // Session-scoped conflictLog state already showed this to the curator who hit
               // it; the column is what survives a refresh, another curator, and a bulk run.
               await models.AuthorshipReview.update(parkedConflict(row, cwid, dup), { where: { id } });
-              return res.status(409).json({ message: dup.message, matches: dup.matches });
+              return res.status(409).json({ message: dup.message, matches: dup.matches, before });
             }
           } else if (resp.statusCode !== 201 && resp.statusCode !== 200) {
             return res.status(502).send(`ExternalArticle add failed (${resp.statusCode})`);
@@ -3214,6 +3309,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
             cwid: target,
             offCandidate,
             alsoRejected,
+            before,
             message: `${target} has no ReCiter identity. Assigning anyway records your decision on `
               + "this row only — it will NOT be added to the person's publication record, because there "
               + `is no identity to add it to.${alsoRejectedNote} Confirm to proceed.`,
@@ -3264,6 +3360,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
             cwid: target,
             offCandidate: true,
             ...(bridgedFrom ? { bridgedFrom } : {}),
+            before,
             message: bridgeNote
               + `${who ? `${who} · ${target}` : `${target} (no name on file anywhere — check the identifier)`}`
               + " was not one of the candidates proposed for this authorship. Confirming ADDS this article "
@@ -3332,14 +3429,14 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
         // gold-standard DELETE it does is exactly the write this made.
         if (isExternal && externalStoreMode() === "mysql") {
           const out = await storeExternalAccept(target, row, reviewer, force, { status: "assigned", resolution_cwid: target, reviewer, resolved_at: new Date() });
-          if (out.kind === "warning") return res.status(409).json({ message: out.dup.message, matches: out.dup.matches });
+          if (out.kind === "warning") return res.status(409).json({ message: out.dup.message, matches: out.dup.matches, before });
           break;
         }
         if (isExternal) {
           const resp = await addExternalArticle(target, externalArticlePayload(row), reviewer, force);
           if (resp.statusCode === 409) {
             const dup = dupConflict(resp.statusText);
-            if (!dup.blocked) return res.status(409).json({ message: dup.message, matches: dup.matches });
+            if (!dup.blocked) return res.status(409).json({ message: dup.message, matches: dup.matches, before });
           } else if (resp.statusCode !== 201 && resp.statusCode !== 200) {
             return res.status(502).send(`ExternalArticle add failed (${resp.statusCode})`);
           }
@@ -3540,7 +3637,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
     }
 
     const updated = await models.AuthorshipReview.findByPk(id, { attributes: LIST_ATTRIBUTES });
-    return res.send({ ok: true, row: updated });
+    return res.send({ ok: true, row: updated, before });
   } catch (e) {
     console.log(e);
     return res.status(500).send(String(e));

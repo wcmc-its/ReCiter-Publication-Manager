@@ -584,10 +584,12 @@ async function safe<T>(what: string, fn: () => Promise<T>, fallback: T): Promise
 /** Exact-identifier lookup. WCM ED is asked first: a bare alphanumeric is far more likely to be
  *  a cwid than an Ithaca netid, and a WCM hit is the one that can carry a real publication
  *  record today. */
-export async function lookupDirectoryPerson(id: string): Promise<DirectoryPerson | null> {
+// `only` names the one directory an identifier belongs to, when the caller knows: a Cornell netid
+// must not be read as a WCM uid that happens to be spelled the same.
+export async function lookupDirectoryPerson(id: string, only?: "wcm" | "cornell"): Promise<DirectoryPerson | null> {
   if (!/^[A-Za-z0-9]{1,32}$/.test(id)) return null;
   const esc = escapeLdapFilter(id);
-  const wcm = wcmEnv(), cornell = cornellEnv();
+  const wcm = only === "cornell" ? null : wcmEnv(), cornell = only === "wcm" ? null : cornellEnv();
   if (wcm) {
     const hits = await safe("wcm lookup", () => search(
       wcm, WCM_BASE, `(&(objectClass=eduPerson)(|(uid=${esc})(weillCornellEduCWID=${esc})))`,
@@ -618,8 +620,10 @@ export async function lookupDirectoryPerson(id: string): Promise<DirectoryPerson
 // Licona, Litt, Lin… and never the one person actually named Li (all4034, 2026-09-15). Only her
 // cwid found her. The exact pass is the same shape with `=li` for `=li*`, run alongside, and its
 // hits lead the merged list.
+// A dot is a byline initial's punctuation ("Q. Zzyzx", "Q.X. Zzyzx"), never part of a directory
+// name, so it splits tokens: `givenName=Q.*` matched nobody, `givenName=Q*` matches Quill.
 export function buildNameFilter(q: string, objectClause: string, extra: string[], wordStart = false, exact = false): string {
-  const tokens = q.trim().split(/\s+/).filter(Boolean).map(escapeLdapFilter);
+  const tokens = q.trim().split(/[\s.]+/).filter(Boolean).map(escapeLdapFilter);
   const per = (t: string) => `(|${["givenName", "sn", "displayName", ...extra]
     .map((a) => exact ? `(${a}=${t})` : `(${a}=${t}*)${wordStart ? `(${a}=* ${t}*)` : ""}`).join("")})`;
   return `(&${objectClause}${tokens.map(per).join("")})`;
@@ -708,6 +712,11 @@ export function bylineCampuses(affil: string | null | undefined): Set<"wcm" | "c
   return out;
 }
 
+/** Per directory asked: people found before the page cap, and whether any were left out (by the
+ *  cap, or by the server's size limit). `failed`: a search of it did not answer, so the count is
+ *  not "nobody". Filled in for the lookup's `debug` block. */
+export type DirectorySearchStats = Partial<Record<"wcm" | "cornell", { count: number; truncated: boolean; failed?: true }>>;
+
 /** `sources` narrows the search to one directory; both by default. The routine (auto) lookup
  *  on a weak /authorships row asks WCM alone first and Cornell only as a fallback (see
  *  authorshipLookupCwid), so a WCM byline is not padded with Ithaca homonyms.
@@ -716,7 +725,7 @@ export function bylineCampuses(affil: string | null | undefined): Set<"wcm" | "c
  *  so without it the right person has nothing to match the byline's department on. */
 export async function searchDirectoryPeople(q: string, limit = 8, retry = true, affil = "",
   sources: { wcm?: boolean; cornell?: boolean } = {},
-  enrich?: (people: DirectoryPerson[]) => Promise<void>): Promise<DirectoryPerson[]> {
+  enrich?: (people: DirectoryPerson[]) => Promise<void>, stats?: DirectorySearchStats): Promise<DirectoryPerson[]> {
   const term = q.trim();
   if (term.length < 3) return [];
   const wcm = sources.wcm === false ? null : wcmEnv();
@@ -730,25 +739,27 @@ export async function searchDirectoryPeople(q: string, limit = 8, retry = true, 
   // kept ahead of the page cap. Without an affiliation nothing here changes.
   const deptToks = affilTokens(affil);
   const wide = deptToks.size > 0;
+  const failed = new Set<"wcm" | "cornell">(); // safe() below makes a failed search an empty one
+  const watch = <T,>(src: "wcm" | "cornell", p: Promise<T>) => p.catch((e): T => { failed.add(src); throw e; });
   // Exact-equality pass first (see buildNameFilter's `exact`), then the prefix pass — the
   // searches fly together, so the extra passes cost no wall-clock.
   const [wx, w, cx, c] = await Promise.all([
-    wcm ? safe("wcm exact", () => search(
+    wcm ? safe("wcm exact", () => watch("wcm", search(
       wcm, WCM_BASE, buildNameFilter(term, "(objectClass=eduPerson)", wcmExtra, false, true),
-      WCM_ATTRS, limit), [] as Record<string, unknown>[]) : Promise.resolve([]),
-    wcm ? safe("wcm search", () => wide
+      WCM_ATTRS, limit)), [] as Record<string, unknown>[]) : Promise.resolve([]),
+    wcm ? safe("wcm search", () => watch("wcm", wide
       ? searchPaged(wcm, WCM_BASE, buildNameFilter(term, "(objectClass=eduPerson)", wcmExtra, true), WCM_ATTRS)
-      : search(wcm, WCM_BASE, buildNameFilter(term, "(objectClass=eduPerson)", wcmExtra, true), WCM_ATTRS, limit),
+      : search(wcm, WCM_BASE, buildNameFilter(term, "(objectClass=eduPerson)", wcmExtra, true), WCM_ATTRS, limit)),
     [] as Record<string, unknown>[]) : Promise.resolve([]),
-    cornell ? safe("cornell exact", () => search(
+    cornell ? safe("cornell exact", () => watch("cornell", search(
       cornell, CORNELL_BASE, buildNameFilter(term, "(objectClass=person)", ["uid"], false, true),
-      CORNELL_ATTRS, limit), [] as Record<string, unknown>[]) : Promise.resolve([]),
+      CORNELL_ATTRS, limit)), [] as Record<string, unknown>[]) : Promise.resolve([]),
     // Paged like WCM when the affiliation is known. Capped at `limit`, "a singh" came back as 8
     // alumni and never the Ithaca postdoc (as3527) in the 100-entry cohort (2026-11-23 probe;
     // the Cornell directory pages fine and has no 200-entry cap, disproven 2026-09-07).
-    cornell ? safe("cornell search", () => wide
+    cornell ? safe("cornell search", () => watch("cornell", wide
       ? searchPaged(cornell, CORNELL_BASE, buildNameFilter(term, "(objectClass=person)", ["uid"]), CORNELL_ATTRS)
-      : search(cornell, CORNELL_BASE, buildNameFilter(term, "(objectClass=person)", ["uid"]), CORNELL_ATTRS, limit),
+      : search(cornell, CORNELL_BASE, buildNameFilter(term, "(objectClass=person)", ["uid"]), CORNELL_ATTRS, limit)),
     [] as Record<string, unknown>[]) : Promise.resolve([]),
   ]);
   // Exact hits also come back from the prefix pass (`li` matches `li*`): keep the first sighting.
@@ -768,8 +779,21 @@ export async function searchDirectoryPeople(q: string, limit = 8, retry = true, 
   // `limit` slots stay for everyone else, so 100 Ithaca homonyms cannot push every WCM person
   // (a dual appointee, a mis-stated byline) off the list.
   const people = [...ranked.filter((p) => lead(p) > 0).slice(0, limit * 3), ...ranked.filter((p) => !lead(p)).slice(0, limit)];
+  if (stats) {
+    const sides = [["wcm", wcm, [wx, w]], ["cornell", cornell, [cx, c]]] as const;
+    for (const [src, asked, raw] of sides) {
+      if (!asked) continue;
+      const count = all.filter((p) => p.source === src).length;
+      stats[src] = {
+        count,
+        truncated: people.filter((p) => p.source === src).length < count ||
+          (!wide && raw.some((r) => r.length >= limit)),
+        ...(failed.has(src) || stats[src]?.failed ? { failed: true as const } : {}),
+      };
+    }
+  }
   const cut = !people.length && retry ? nearMissQuery(term) : null;
-  if (cut) return searchDirectoryPeople(cut, limit, false, affil, sources, enrich);
+  if (cut) return searchDirectoryPeople(cut, limit, false, affil, sources, enrich, stats);
   // One extra search, and only when this page actually holds a retired cwid — so the ordinary
   // search pays nothing. Awaited rather than fired-and-forgotten: the successor's name is what
   // makes the blocked row actionable ("retired — use ssy9009") instead of a dead end.
@@ -804,6 +828,15 @@ let retiredCache: { index: Map<string, string | null>; expires: number } | null 
 // promise, the moment the TTL lapses every concurrent request starts its own full census. Await
 // the same one instead. Cleared in a finally so one failure cannot wedge the refresh forever.
 let retiredInFlight: Promise<Map<string, string | null>> | null = null;
+
+/** Is the census wired up, and how old is the snapshot this pod answers from? An empty map from
+ *  retiredCwidIndex() cannot say whether nobody is retired or the directory did not answer. */
+export const retiredCensusInfo = () => ({
+  configured: wcmEnv() !== null,
+  available: retiredCache !== null,
+  ageMs: retiredCache ? Date.now() - (retiredCache.expires - RETIRED_TTL_MS) : null,
+  size: retiredCache?.index.size ?? null,
+});
 
 export function retiredCwidIndex(): Promise<Map<string, string | null>> {
   if (retiredCache && retiredCache.expires > Date.now()) return Promise.resolve(retiredCache.index);

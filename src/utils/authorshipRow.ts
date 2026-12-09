@@ -132,6 +132,25 @@ const ORCID_SOURCE_TEXT: Record<string, string> = {
   scholars: "confirmed in Scholars",
   affiliation_manager: "from the Cornell library's list",
   inferred: "inferred from accepted publications",
+  profile: "saved on the person's profile",
+};
+
+// Who holds the byline's ORCID iD, for the "Someone else" lookup: the person to offer first when
+// the producer did not propose them. `groups` are the mapping tables in trust order, each with
+// the identifiers it names for the iD. The first table that names anyone decides; if it names a
+// row candidate (already listed, with its ORCID chip) or more than one person, nobody is offered,
+// since a guess here would lead the list. Identifiers compare without case.
+export const pickOrcidHolder = (
+  groups: Array<{ source: string; ids: string[] }>, candidates: string[],
+): { id: string; source: string } | null => {
+  const cand = new Set(candidates.map((c) => c.toLowerCase()));
+  for (const { source, ids } of groups) {
+    const named = ids.filter((i, n) => i && ids.findIndex((j) => j.toLowerCase() === i.toLowerCase()) === n);
+    if (!named.length) continue;
+    if (named.length > 1 || cand.has(named[0].toLowerCase())) return null;
+    return { id: named[0], source };
+  }
+  return null;
 };
 export const orcidMatchTip = (orcid?: string | null, source?: string | null): string => {
   const o = (orcid || "").trim();
@@ -189,6 +208,11 @@ export const shortInstitution = (inst?: string | null): string => {
 export const roleLine = (type?: string | null, dept?: string | null, inst?: string | null): string =>
   [type, dept, shortInstitution(inst)].map((x) => (x || "").trim()).filter(Boolean).join(" · ");
 
+// The /authorships queue hides rows published before this year by default (the "Hide before"
+// toggle, body key hideOldPubs). A problem report found decades-old papers crowding the review
+// queue. Kept here, not with the SQL helpers, because the page's toggle label reads it too.
+export const QUEUE_MIN_PUB_YEAR = 1980;
+
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // "2025-10-13" (or a full ISO timestamp) → "2025 Oct 13", the prototype's date form. Anything
@@ -212,11 +236,20 @@ export const splitAffiliation = (text: string, re: RegExp): { pre: string; hit: 
 
 // The role line under Org in the lookup table. A Cornell record's first type is always the campus
 // marker, which says nothing the Org cell does not, so it is dropped and every real role is named.
+const roleWord = (t: string) => t.replace(/^cornell-/, "").replace(/-/g, " ");
 export const directoryRole = (types?: string[] | null): string => {
   const list = types || [];
   if (list[0] !== "cornell-ithaca") return list.length > 1 ? `${list[0]} +${list.length - 1}` : list[0] || "";
-  return list.slice(1).map((t) => t.replace(/^cornell-/, "").replace(/-/g, " ")).join(", ");
+  return list.slice(1).map(roleWord).join(", ");
 };
+
+// The same Cornell role words for the identity hover card, which reads the STORED types
+// (person_person_type, in no particular order, possibly mixed with WCM slugs). Cornell strips
+// title and department once someone leaves or retires, so on a bare Ithaca
+// record this is often the only thing that says who the person was.
+export const cornellRoles = (types?: string[] | null): string =>
+  [...new Set((types || []).filter((t) => t.startsWith("cornell-") && t !== "cornell-ithaca"))]
+    .sort().map(roleWord).join(", ");
 
 // "NetID 3 years after paper" for a Cornell hit created at least a year after the paper, else "".
 // On curator-assigned Ithaca rows (2026-11-24) the matcher's pick was wrong 511 times and right
@@ -321,8 +354,10 @@ export const rankCandidates = <C extends RankableCandidate>(cands: C[]): C[] => 
 
 // The three-level match confidence shown on each candidate of a multi-candidate row, from the
 // producer's 0..1 number. Nothing when the row has none (rows written before it was stored).
-export const CONFIDENCE_HIGH = 0.5;
-export const CONFIDENCE_MEDIUM = 0.25;
+// The same scale as the row's own "match confidence" note. High needs more than one signal:
+// a full-name match alone (0.50) or an initial match in a small cohort (~0.54) is Medium.
+export const CONFIDENCE_HIGH = 0.8;
+export const CONFIDENCE_MEDIUM = 0.5;
 export type ConfidenceLevel = "High" | "Medium" | "Low";
 export const confidenceLevel = (c?: number | null): ConfidenceLevel | null =>
   c == null || Number.isNaN(c) ? null : c >= CONFIDENCE_HIGH ? "High" : c >= CONFIDENCE_MEDIUM ? "Medium" : "Low";

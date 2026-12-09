@@ -4,25 +4,27 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { reciterConfig } from "../../../../config/local";
-import { familyOnByline, isCornellOrg, yearsText } from "../../../lib/orcidRecord";
+import { recordedFetch } from "../../../utils/authorshipsCalls";
+import { cornellButUnheld, familyOnByline, isCornellOrg, yearsText } from "../../../lib/orcidRecord";
 import type { OrcidRecord } from "../../../lib/orcidRecord";
 
 const SHOWN = 3;
 const K: CSSProperties = { color: "var(--pm-muted-foreground)" };
 const LINK: CSSProperties = { border: 0, background: "none", padding: 0, font: "inherit", fontSize: 12, color: "var(--pm-slate)", cursor: "pointer", width: "fit-content" };
 
-const OrcidPanel = ({ rowId, orcid, byline }: { rowId: number; orcid: string; byline?: string | null }) => {
+// `held`: someone on the roster has this iD on file (top_orcid_match set, or a candidate's orcid_match).
+const OrcidPanel = ({ rowId, orcid, byline, held = true }: { rowId: number; orcid: string; byline?: string | null; held?: boolean }) => {
   const [rec, setRec] = useState<OrcidRecord | null | undefined>(undefined); // undefined = loading
   const [all, setAll] = useState(false);
   useEffect(() => {
     const ctl = new AbortController();
     setRec(undefined);
     setAll(false);
-    fetch("/api/db/authorships/orcid-record", {
+    recordedFetch("/api/db/authorships/orcid-record", {
       credentials: "same-origin", method: "POST", signal: ctl.signal,
       headers: { Accept: "application/json", "Content-Type": "application/json", Authorization: reciterConfig.backendApiKey },
       body: JSON.stringify({ id: rowId }),
-    }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
+    }, { site: "orcidPanel" }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); })
       .then((d) => setRec(d.record ?? null))
       .catch(() => { if (!ctl.signal.aborted) setRec(null); });
     return () => ctl.abort();
@@ -48,6 +50,14 @@ const OrcidPanel = ({ rowId, orcid, byline }: { rowId: number; orcid: string; by
         <>
           <span />
           <span data-orcid-mismatch style={{ fontWeight: 600, color: "var(--pm-amber)" }}>The family name on this ORCID record is not on the byline. The iD may be someone else’s.</span>
+        </>
+      )}
+      {cornellButUnheld(rec, held) && (
+        <>
+          <span />
+          <span data-orcid-unheld style={{ fontWeight: 600, color: "var(--pm-amber)" }}>
+            This iD’s own record names Cornell, but no one here holds this iD. The author may be missing from identity, and none of the candidates may be right.
+          </span>
         </>
       )}
       {!!rec?.otherNames.length && (
