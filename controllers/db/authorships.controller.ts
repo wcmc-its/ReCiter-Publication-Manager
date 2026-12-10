@@ -2671,7 +2671,7 @@ export const authorshipCandidateEvidence = async (req: NextApiRequest, res: Next
 export const authorshipRecentActivity = async (req: NextApiRequest, res: NextApiResponse) => {
   try {
     const rows: any[] = await models.AuthorshipReview.findAll({
-      attributes: ["id", "title", "wcm_author", "top_name", "top_cwid", "resolution_cwid", "status", "reviewer", "resolved_at", "source", "pmid", "external_id"],
+      attributes: ["id", "title", "wcm_author", "top_name", "top_cwid", "resolution_cwid", "status", "reviewer", "resolved_at", "source", "pmid", "external_id", "byline_orcid"],
       where: { resolved_at: { [Op.ne]: null } },
       order: [["resolved_at", "DESC"]],
       limit: 15,
