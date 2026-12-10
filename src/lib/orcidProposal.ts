@@ -117,6 +117,18 @@ export function proposalState(cwid: string, orcid: string, f: Facts): ProposalSt
   return { state: 'none' }
 }
 
+/**
+ * Whether this cwid's own proposal for this iD can be withdrawn: it exists and Scholars has made no
+ * decision on this pair (no scholars_person_orcid row, and scholar_active doesn't hold this iD for
+ * them). Not the same as state 'sent': a pending proposal still shows 'other_id' or 'held_other'
+ * when Scholars has something else on file, and it must stay withdrawable so it doesn't pin the iD.
+ */
+export function canWithdraw(cwid: string, orcid: string, f: Facts): boolean {
+  if (!f.proposal || !same(f.proposal.cwid, cwid)) return false
+  if (f.decisions.some((d) => same(d.cwid, cwid) && same(d.orcid, orcid))) return false
+  return !f.scholarActive.some((r) => same(r.cwid, cwid) && same(r.orcid, orcid))
+}
+
 // ---------------------------------------------------------------------------- handler
 
 export interface Subject { name: string | null; title: string | null; department: string | null }
@@ -196,15 +208,16 @@ export function createOrcidProposalHandler(deps: ProposalDeps) {
         name = facts.proposal && same(facts.proposal.cwid, cwid) ? facts.proposal.subject_name : null
         if (!name) { try { name = await deps.store.personName(cwid) } catch (e) { fail('name', e) } }
       }
-      return res.status(200).json({ ...st, cwid, orcid, name })
+      return res.status(200).json({ ...st, cwid, orcid, name, withdrawable: canWithdraw(cwid, orcid, facts) })
     }
 
     try {
       if (method === 'DELETE') {
         if (!facts.proposal || !same(facts.proposal.cwid, cwid)) return res.status(404).json({ message: 'No proposal to withdraw' })
-        if (st.state !== 'sent') return res.status(409).json({ message: 'Scholars has already decided this pair', ...st })
+        if (!canWithdraw(cwid, orcid, facts)) return res.status(409).json({ message: 'Scholars has already decided this pair', ...st })
         await deps.store.remove(cwid, orcid)
-        return res.status(200).json({ state: 'none', cwid, orcid })
+        // What the panel shows next: Scholars may still have something else on file for this person.
+        return res.status(200).json({ ...proposalState(cwid, orcid, { ...facts, proposal: null }), cwid, orcid, withdrawable: false })
       }
 
       // POST

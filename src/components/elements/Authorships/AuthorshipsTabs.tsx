@@ -5165,10 +5165,13 @@ const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
       )}
       {/* top_orcid_match is NULL when the iD maps to nobody on the roster. */}
       {/* cwid: who "Send to Scholars" proposes the iD for. A single-candidate row's candidate; on a
-          multi-candidate row only the one live candidate the iD already points at, never a guess. */}
+          multi-candidate row only the one live candidate the iD already points at, never a guess.
+          None in the Dismissed view: a dismissed row's candidate was turned down, so it isn't a
+          proposed person any more. Snoozed rows keep theirs; snoozing only defers the decision. */}
       {r.byline_orcid && <OrcidPanel rowId={r.id} orcid={r.byline_orcid} byline={r.wcm_author}
         held={r.top_orcid_match != null || candidates.some((c) => c.orcid_match)}
-        cwid={!isMulti ? r.top_cwid : (live.filter((c) => c.orcid_match).length === 1 ? live.find((c) => c.orcid_match)!.cwid : null)}
+        cwid={statusView === "dismissed" ? null
+          : !isMulti ? r.top_cwid : (live.filter((c) => c.orcid_match).length === 1 ? live.find((c) => c.orcid_match)!.cwid : null)}
         pmid={isExternalSource(r) ? null : r.pmid} />}
       <RecordFooter row={r} ev={ev} />
       {/* Both row kinds, not just multi (#925 shipped it inside MultiEvidence only): a

@@ -15,6 +15,8 @@ type State =
   | { state: "dismissed"; name: string | null }
   | { state: "other_id"; onFile: string }
   | { state: "held_other"; otherCwid: string };
+// `withdrawable`: this person's own proposal is still undecided in Scholars, whatever else it has on file.
+type Loaded = State & { withdrawable?: boolean };
 
 const URL = "/api/db/authorships/orcid-proposal";
 const MUTED: CSSProperties = { color: "var(--pm-muted-foreground)" };
@@ -31,7 +33,7 @@ const headers = { Accept: "application/json", "Content-Type": "application/json"
 export const OrcidProposalLine = ({ cwid, orcid, pmid, compact = false, labelled = false }: {
   cwid: string; orcid: string; pmid?: number | null; compact?: boolean; labelled?: boolean;
 }) => {
-  const [st, setSt] = useState<State | null>(null); // null = hidden (loading, flag off, no access, tables missing)
+  const [st, setSt] = useState<Loaded | null>(null); // null = hidden (loading, flag off, no access, tables missing)
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -97,6 +99,17 @@ export const OrcidProposalLine = ({ cwid, orcid, pmid, compact = false, labelled
     case "held_other":
       body = <span style={MUTED}>Scholars has this iD on file for {st.otherCwid}</span>;
       break;
+  }
+  // A proposal Scholars hasn't decided can always be taken back, so it doesn't keep holding the iD.
+  if ((st.state === "other_id" || st.state === "held_other") && st.withdrawable) {
+    body = (
+      <>
+        {body}
+        {" · "}
+        <button type="button" disabled={busy} onClick={() => send("DELETE")} style={LINK}
+          title="Withdraw the proposal this page sent earlier">{busy ? "Withdrawing…" : "Withdraw"}</button>
+      </>
+    );
   }
   const line = (
     <span data-orcid-proposal={st.state} style={{ fontSize: compact ? 12 : 12.5, minWidth: 0, overflowWrap: "anywhere" }}>
