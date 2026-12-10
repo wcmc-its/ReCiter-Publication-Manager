@@ -4,6 +4,8 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import { Op, Sequelize } from "sequelize";
 import models from "../../../src/db/sequelize";
 import sequelize from "../../../src/db/db";
+import { parseCwid } from "../../../src/utils/canonicalCwid";
+import { findExistingAdminUser } from "../admin.users.controller";
 models.AdminUser.hasMany(models.AdminUsersDepartment, {as:'AdminUserDept', constraints: false,foreignKey:"userID" });
 models.AdminUser.hasOne(models.Person, {as:'person', constraints: false,foreignKey:"personIdentifier" });
 models.AdminUser.hasMany(models.AdminDepartment, {as:'AdminDepartment', constraints: false,foreignKey:"departmentID" });
@@ -227,16 +229,39 @@ export const createOrUpdateAdminUser = async (
   req: NextApiRequest,
   res: NextApiResponse
 ) => {
-  const { cwid, email, firstName, lastName, middleName, division, title, selectedRoleIds, departmentIds, isEditUserId } = req.body;
+  const { cwid, email, firstName, lastName, middleName, division, title, selectedRoleIds, departmentIds, isEditUserId, scopePersonTypes, scopeOrgUnits, scopeInstitutions } = req.body;
+  // Curator_Scoped's personType/orgUnit/institution scope (admin_users.scope_person_types/scope_org_units/scope_institutions,
+  // see PM#849). Empty/absent clears scope -- matches the JSON DEFAULT NULL columns and the
+  // full-replace pattern already used for roles/departments below.
+  // Array.isArray, not just truthiness -- a client-sent string also has .length, and would
+  // otherwise get persisted verbatim into the JSON column, then read back as a string instead
+  // of an array everywhere downstream that assumes one (canCurate/isPersonInScope).
+  const scopeFields = {
+    scope_person_types: Array.isArray(scopePersonTypes) && scopePersonTypes.length > 0 ? scopePersonTypes : null,
+    scope_org_units: Array.isArray(scopeOrgUnits) && scopeOrgUnits.length > 0 ? scopeOrgUnits : null,
+    scope_institutions: Array.isArray(scopeInstitutions) && scopeInstitutions.length > 0 ? scopeInstitutions : null,
+  };
 
   try {
+    // A saved scope with no Curator_Scoped role is inert -- canCurate's scoped branch checks
+    // the scope itself now, but the admin roster/role columns should still reflect reality.
+    // Looked up dynamically by roleLabel, never hardcoded, since roleID is environment data.
+    let effectiveRoleIds: any[] = Array.isArray(selectedRoleIds) ? [...selectedRoleIds] : [];
+    if (scopeFields.scope_person_types || scopeFields.scope_org_units || scopeFields.scope_institutions) {
+      const curatorScopedRole: any = await models.AdminRole.findOne({ where: { roleLabel: 'Curator_Scoped' }, raw: true });
+      if (curatorScopedRole?.roleID != null && !effectiveRoleIds.includes(curatorScopedRole.roleID)) {
+        effectiveRoleIds.push(curatorScopedRole.roleID);
+      }
+    }
+
     if (isEditUserId) {
       //Update admin user Payload
       let updateUserPayload = {
         'nameFirst': firstName,
         'nameMiddle': middleName,
         'nameLast': lastName,
-        'modifyTimestamp': new Date()
+        'modifyTimestamp': new Date(),
+        ...scopeFields
       }
       
 
@@ -273,7 +298,7 @@ export const createOrUpdateAdminUser = async (
                 departmentData.push(assigneDepartments)
               })
 
-              selectedRoleIds?.map((id) => {
+              effectiveRoleIds?.map((id) => {
                 let assignRolePayload = {
                   'userID': isEditUserId,
                   'roleID': id,
@@ -301,16 +326,32 @@ export const createOrUpdateAdminUser = async (
       }
     } 
     else {
+      // Convert the CWID on the way in (trim, lowercase) so a new account is never keyed
+      // `Abl9002` or `ggi9001 `; anything still not an identifier is refused.
+      const canonical = parseCwid(cwid);
+      if (!canonical) {
+        res.status(400).send({ message: `Not a valid CWID: ${JSON.stringify(cwid)}` });
+        return;
+      }
+
+      // One account per person: never insert a second admin_users row for a CWID (or email)
+      // that already has one -- the same lookup a login uses. Edit that row instead.
+      const existingUser = await findExistingAdminUser(canonical, email || undefined);
+      if (existingUser) {
+        res.status(409).send({ message: `An account already exists for ${canonical} (userID ${existingUser.userID})`, userID: existingUser.userID });
+        return;
+      }
 
       //Create admin user Payload
       let createUserPayload = {
-        'personIdentifier': cwid,
+        'personIdentifier': canonical,
         'nameFirst': firstName,
         'nameMiddle': middleName,
         'nameLast': lastName,
         'email': email,
         'status': 1,  // Hardcoded 1 to make user active bydefault
-        'createTimestamp': new Date()
+        'createTimestamp': new Date(),
+        ...scopeFields
       }
 
       
@@ -328,7 +369,7 @@ export const createOrUpdateAdminUser = async (
                       }
                       departmentData.push(assigneDepartments)
                     })
-                    selectedRoleIds?.map((id) => {
+                    effectiveRoleIds?.map((id) => {
                       let assignRolePayload = {
                         'userID': isAdminUserCreated.userID,
                         'roleID': id,
@@ -357,7 +398,7 @@ export const fetchUserDetailsByUserId = async (
   try {
     const UserDetails = await models.AdminUser.findAll({
       where: { userID: req.body },
-      attributes: ["userID", "personIdentifier", "nameFirst", "nameMiddle", "nameLast", "email", "status"],
+      attributes: ["userID", "personIdentifier", "nameFirst", "nameMiddle", "nameLast", "email", "status", "scope_person_types", "scope_org_units", "scope_institutions"],
       include: [{
         model: models.AdminUsersDepartment,
         attributes: ["id", "userID", "departmentID"],

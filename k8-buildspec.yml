@@ -31,6 +31,9 @@ phases:
             aws s3 cp s3://reciter-config/config/dev/saml/idp.crt ./config/certs/idp.crt
             aws s3 cp s3://reciter-config/config/dev/saml/reciter-saml.crt ./config/certs/reciter-saml.crt
             aws s3 cp s3://reciter-config/config/dev/saml/reciter-saml.key ./config/certs/reciter-saml.key
+            # Rotation overlap: second SP keypair, loaded by config/saml.ts if present
+            aws s3 cp s3://reciter-config/config/dev/saml/next/reciter-saml.crt ./config/certs/reciter-saml-alt.crt || true
+            aws s3 cp s3://reciter-config/config/dev/saml/next/reciter-saml.key ./config/certs/reciter-saml-alt.key || true
           fi
         - |
           if expr "${BRANCH}" : ".*master" >/dev/null; then
@@ -38,6 +41,9 @@ phases:
             aws s3 cp s3://reciter-config/config/prod/saml/idp.crt ./config/certs/idp.crt
             aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.crt ./config/certs/reciter-saml.crt
             aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.key ./config/certs/reciter-saml.key
+            # Rotation overlap: second SP keypair, loaded by config/saml.ts if present
+            aws s3 cp s3://reciter-config/config/prod/saml/next/reciter-saml.crt ./config/certs/reciter-saml-alt.crt || true
+            aws s3 cp s3://reciter-config/config/prod/saml/next/reciter-saml.key ./config/certs/reciter-saml-alt.key || true
           fi
         - |
           if expr "${BRANCH}" : ".*master_Next14" >/dev/null; then
@@ -65,8 +71,8 @@ phases:
       - |
         if expr "${BRANCH}" : ".*master" >/dev/null || \
            expr "${BRANCH}" : ".*dev" >/dev/null || \
-           expr "${BRANCH}" : ".*master_Next14" >/dev/null; then
-          docker build --build-arg NEXT_PUBLIC_RECITER_BACKEND_API_KEY=$NEXT_PUBLIC_RECITER_BACKEND_API_KEY --tag $REPOSITORY_URI:$TAG .
+           expr "${BRANCH}" : ".*master_Next14" >/dev/null;then
+          docker build --build-arg NEXT_PUBLIC_RECITER_BACKEND_API_KEY=$NEXT_PUBLIC_RECITER_BACKEND_API_KEY --build-arg GIT_SHA=$CODEBUILD_RESOLVED_SOURCE_VERSION --tag $REPOSITORY_URI:$TAG .
         fi
 
 
@@ -79,18 +85,23 @@ phases:
           docker logout $REPOSITORY_URI
           aws eks update-kubeconfig --name $EKS_CLUSTER_NAME --region us-east-1 --role-arn $EKS_KUBECTL_ROLE_ARN
         fi
-        if expr "${BRANCH}" : ".*master" >/dev/null; then
-          kubectl set image deployment/reciter-pm-prod reciter-pm=$REPOSITORY_URI:$TAG -n $EKS_CLUSTER_NAME
-        fi
-        if expr "${BRANCH}" : ".*dev" >/dev/null ||  expr "${BRANCH}" : ".*dev_Upd_NextJS14" >/dev/null; then
-          # Reconcile the whole manifest (env/probes/HPA/service), not just the image, so config
-          # drift can't silently accumulate the way it did for years. Stamp the freshly-built tag
-          # into the manifest first so apply deploys the real image, not the ":dev" placeholder.
-          # Best-effort: if apply fails, the set-image below still ships the build (non-regressive).
-          sed -i.bak "s#reciter-publication-manager:dev#reciter-publication-manager:$TAG#" kubernetes/k8-deployment.yaml
-          kubectl apply -f kubernetes/k8-deployment.yaml -f kubernetes/k8-service.yaml -n $EKS_CLUSTER_NAME || echo "WARNING: kubectl apply failed; falling back to set-image"
-          kubectl set image deployment/reciter-pm-dev reciter-pm=$REPOSITORY_URI:$TAG -n $EKS_CLUSTER_NAME
-        fi
-        if expr "${BRANCH}" : ".*master_Next14" >/dev/null; then
-          kubectl set image deployment/reciter-pm-prod reciter-pm=$REPOSITORY_URI:$TAG -n $EKS_CLUSTER_NAME
-        fi
+         if [ "$CODEBUILD_BUILD_SUCCEEDING" = "1" ]; then
+          set -e
+            if expr "${BRANCH}" : ".*master" >/dev/null; then
+              kubectl set image deployment/reciter-pm-prod reciter-pm=$REPOSITORY_URI:$TAG -n $EKS_CLUSTER_NAME
+            fi
+            if expr "${BRANCH}" : ".*dev" >/dev/null ||  expr "${BRANCH}" : ".*dev_Upd_NextJS14" >/dev/null; then
+              # Reconcile the whole manifest (env/probes/HPA/service), not just the image, so config
+              # drift can't silently accumulate the way it did for years. Stamp the freshly-built tag
+              # into the manifest first so apply deploys the real image, not the ":dev" placeholder.
+              # Best-effort: if apply fails, the set-image below still ships the build (non-regressive).
+              sed -i.bak "s#reciter-publication-manager:dev#reciter-publication-manager:$TAG#" kubernetes/k8-deployment.yaml
+              kubectl apply -f kubernetes/k8-deployment.yaml -f kubernetes/k8-service.yaml -n $EKS_CLUSTER_NAME || echo "WARNING: kubectl apply failed; falling back to set-image"
+              kubectl set image deployment/reciter-pm-dev reciter-pm=$REPOSITORY_URI:$TAG -n $EKS_CLUSTER_NAME
+            fi
+            if expr "${BRANCH}" : ".*master_Next14" >/dev/null; then
+              kubectl set image deployment/reciter-pm-prod reciter-pm=$REPOSITORY_URI:$TAG -n $EKS_CLUSTER_NAME
+            fi
+         else
+              echo "Build or push failed (CODEBUILD_BUILD_SUCCEEDING=$CODEBUILD_BUILD_SUCCEEDING) — skipping EKS deployment."
+         fi
