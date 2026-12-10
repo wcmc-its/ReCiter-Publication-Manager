@@ -30,6 +30,7 @@ import type { StoredConflict } from "../../../lib/acceptConflictMatches";
 import { CompareGrid, EvidenceTable, orderByEvidence, useCandidateEvidence } from "./CandidateEvidence";
 import { affiliationEmailIds, buildCandidateEvidence } from "../../../utils/candidateEvidence";
 import OrcidPanel from "./OrcidPanel";
+import { OrcidProposalLine } from "./OrcidProposal";
 import { FeedbackDialog, useAuthorshipFeedback } from "./FeedbackDialog";
 import { lastCall, markCall, noteBulk, noteRefusal, noteRows, recordedFetch } from "../../../utils/authorshipsCalls";
 import type { CallMeta } from "../../../utils/authorshipsCalls";
@@ -205,6 +206,7 @@ interface ActivityEntry {
   source?: AuthorshipSource;
   pmid?: number;
   external_id?: string;
+  byline_orcid?: string | null;
 }
 
 // One cwid's answer from POST /api/db/authorships/prior-names — the "NAMES ON ACCEPTED PAPERS"
@@ -4173,6 +4175,13 @@ const AuthorshipsTabs = () => {
                   )}
                 </div>
               )}
+              {/* An assigned or accepted row has left the queue, so this is where its byline iD can still
+                  be sent to Scholars for the person it went to (ORCID_PROPOSAL; renders nothing when off). */}
+              {entry.byline_orcid && entry.resolution_cwid && (entry.status === "assigned" || entry.status === "accepted") && (
+                <div style={{ fontSize: 12, color: "var(--pm-muted-foreground)" }}>
+                  <OrcidProposalLine cwid={entry.resolution_cwid} orcid={entry.byline_orcid} pmid={isExternalSource(entry) ? null : entry.pmid} compact />
+                </div>
+              )}
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--pm-muted-foreground)" }}>
                 <span>{entry.reviewer || "—"} · {formatActivityDate(entry.resolved_at)}</span>
                 {feedback.enabled && (
@@ -5155,8 +5164,12 @@ const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
         <CounterpartPanel row={r} acting={acting} onAction={onAction} />
       )}
       {/* top_orcid_match is NULL when the iD maps to nobody on the roster. */}
+      {/* cwid: who "Send to Scholars" proposes the iD for. A single-candidate row's candidate; on a
+          multi-candidate row only the one live candidate the iD already points at, never a guess. */}
       {r.byline_orcid && <OrcidPanel rowId={r.id} orcid={r.byline_orcid} byline={r.wcm_author}
-        held={r.top_orcid_match != null || candidates.some((c) => c.orcid_match)} />}
+        held={r.top_orcid_match != null || candidates.some((c) => c.orcid_match)}
+        cwid={!isMulti ? r.top_cwid : (live.filter((c) => c.orcid_match).length === 1 ? live.find((c) => c.orcid_match)!.cwid : null)}
+        pmid={isExternalSource(r) ? null : r.pmid} />}
       <RecordFooter row={r} ev={ev} />
       {/* Both row kinds, not just multi (#925 shipped it inside MultiEvidence only): a
           single-candidate row is precisely where the producer was CONFIDENTLY wrong, so it's the
