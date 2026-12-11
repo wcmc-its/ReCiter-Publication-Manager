@@ -1250,32 +1250,31 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
     const scope = (w: any) => (status ? { [Op.and]: [w, status] } : w);
     const pmids = [...new Set(rows.filter((r: any) => !isExternalSource(r) && r.pmid != null).map((r: any) => Number(r.pmid)))];
     const externalIds = [...new Set(rows.filter((r: any) => isExternalSource(r) && r.external_id).map((r: any) => String(r.external_id)))];
-    let pmidSib: Record<string, number> = {};
-    let externalSib: Record<string, number> = {};
-    if (pmids.length) {
-      const sib: any[] = await models.AuthorshipReview.findAll({
-        attributes: ["pmid", [fn("COUNT", col("id")), "n"]],
-        where: scope({ source: "pubmed", pmid: { [Op.in]: pmids } }),
-        group: ["pmid"], raw: true,
-      });
-      pmidSib = Object.fromEntries(sib.map((s) => [String(s.pmid), Number(s.n)]));
-    }
-    if (externalIds.length) {
-      const sib: any[] = await models.AuthorshipReview.findAll({
-        attributes: ["external_id", [fn("COUNT", col("id")), "n"]],
-        where: scope({ source: { [Op.ne]: "pubmed" }, external_id: { [Op.in]: externalIds } }),
-        group: ["external_id"], raw: true,
-      });
-      externalSib = Object.fromEntries(sib.map((s) => [String(s.external_id), Number(s.n)]));
-    }
-    const knownIdentities = await reciterIdentitySet(rows.map((r: any) => r.top_cwid));
+    // Started here, awaited with every other per-page lookup in the one Promise.all below. They
+    // used to run one after another, five round trips before that group even began, though none
+    // reads another's answer.
+    const pmidSibP: Promise<any[]> = pmids.length
+      ? models.AuthorshipReview.findAll({
+          attributes: ["pmid", [fn("COUNT", col("id")), "n"]],
+          where: scope({ source: "pubmed", pmid: { [Op.in]: pmids } }),
+          group: ["pmid"], raw: true,
+        })
+      : Promise.resolve([]);
+    const externalSibP: Promise<any[]> = externalIds.length
+      ? models.AuthorshipReview.findAll({
+          attributes: ["external_id", [fn("COUNT", col("id")), "n"]],
+          where: scope({ source: { [Op.ne]: "pubmed" }, external_id: { [Op.in]: externalIds } }),
+          group: ["external_id"], raw: true,
+        })
+      : Promise.resolve([]);
+    const knownIdentitiesP = reciterIdentitySet(rows.map((r: any) => r.top_cwid));
     // Which cwids ED has RETIRED, and what replaced each. A whole-directory snapshot on a 30-min
     // TTL rather than a per-row lookup: candidate_cwids_json is baked at AAR-producer time and
     // carries no directory state, so there is nothing on the row itself to read. Same posture as
     // absentCwidSet() above — one refresh, then O(1) per candidate. Degrades to an empty map when
     // ED is unreachable, which under-blocks rather than over-blocks: a curator who cannot assign
     // to a live person is a worse failure than one offered a dead cwid they usually will not pick.
-    const retiredCwids = await retiredCwidIndex();
+    const retiredCwidsP = retiredCwidIndex();
 
     // T5: "Show N others like this" sibling count — one grouped COUNT over the OPEN queue
     // (always "open", not the caller's active statusView — the point of the button is to
@@ -1294,7 +1293,7 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
     // clears, add it here too or the two drift apart again.
     const likeOpenWhere = { [Op.and]: [openStatusWhere({ statusView: "open" }), immatureScopusExclusion()] };
     const pageAuthorKeys = [...new Set(rows.map((r: any) => authorKey(r.wcm_author)).filter(Boolean))];
-    let likeCountMap: Record<string, number> = {};
+    let likeSibP: Promise<any[]> = Promise.resolve([]);
     if (pageAuthorKeys.length) {
       const keyOr = pageAuthorKeys.map((k) => {
         const [first, last] = k.split("|");
@@ -1303,7 +1302,7 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
           sqlWhere(fn("LOWER", fn("SUBSTRING_INDEX", col("wcm_author"), " ", -1)), last),
         ] };
       });
-      const likeSib: any[] = await models.AuthorshipReview.findAll({
+      likeSibP = models.AuthorshipReview.findAll({
         attributes: [
           [fn("LOWER", fn("SUBSTRING_INDEX", col("wcm_author"), " ", 1)), "first_tok"],
           [fn("LOWER", fn("SUBSTRING_INDEX", col("wcm_author"), " ", -1)), "last_tok"],
@@ -1312,7 +1311,6 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
         where: { [Op.and]: [likeOpenWhere, { [Op.or]: keyOr }] },
         group: ["first_tok", "last_tok"], raw: true,
       });
-      likeCountMap = Object.fromEntries(likeSib.map((s) => [`${s.first_tok}|${s.last_tok}`, Number(s.n)]));
     }
 
     // Cross-check pubmed rows' candidates + top_cwid against GoldStandard.rejectedpmids: a
@@ -1358,7 +1356,7 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
     // join scoped to this page's (pmid, author_position) pairs (scopus rows and rows with no
     // author_position are dropped before building the pair list — see acceptedBySlot's own
     // comment for why the exclusion of each row's own top_cwid happens after, not here).
-    const [rejectedByCwid, idm, acceptedByMap] = await Promise.all([
+    const [rejectedByCwid, idm, acceptedByMap, pmidSibRows, externalSibRows, knownIdentities, retiredCwids, likeSib] = await Promise.all([
       getRejectedPmidsByCwid([...rejectionCwids]),
       identityDeptDivision([...pageCwids]),
       acceptedBySlot(
@@ -1366,7 +1364,11 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
           .filter((r: any) => r.author_position != null)
           .map((r: any) => ({ pmid: Number(r.pmid), author_position: Number(r.author_position) })),
       ),
+      pmidSibP, externalSibP, knownIdentitiesP, retiredCwidsP, likeSibP,
     ]);
+    const pmidSib: Record<string, number> = Object.fromEntries(pmidSibRows.map((s) => [String(s.pmid), Number(s.n)]));
+    const externalSib: Record<string, number> = Object.fromEntries(externalSibRows.map((s) => [String(s.external_id), Number(s.n)]));
+    const likeCountMap: Record<string, number> = Object.fromEntries(likeSib.map((s) => [`${s.first_tok}|${s.last_tok}`, Number(s.n)]));
 
     const out = rows.map((r: any) => {
       const map = isExternalSource(r) ? externalSib : pmidSib;
@@ -1895,6 +1897,34 @@ async function reportCount(report: ReportKey, body: any): Promise<number> {
   return Number(rows[0]?.n || 0);
 }
 
+// The summary's copy of reportCount(), for the two numbers in the Canned reports menu. The
+// summary asks only while that menu is open (includeReportCounts) and then again after every
+// action, so an answer under a minute old is returned as is; up to
+// ten minutes old it is returned and refreshed behind the response; older, or absent, it is
+// awaited. The report itself (authorshipReports) always reads live.
+// ponytail: one Map per pod, cleared whole at 200 keys. The key is the generated filter SQL, so
+// only the filters the report honours can make a new one.
+const REPORT_COUNT_FRESH_MS = 60 * 1000;
+const REPORT_COUNT_STALE_MS = 10 * 60 * 1000;
+const reportCountCache = new Map<string, { n: number; at: number; refreshing: boolean }>();
+async function reportCountCached(report: ReportKey, body: any): Promise<number> {
+  const filter = reportFilterSql(body);
+  const key = `${report}|${filter.sql}|${JSON.stringify(filter.replacements)}`;
+  const load = () => reportCount(report, body).then((n) => {
+    if (reportCountCache.size >= 200) reportCountCache.clear();
+    reportCountCache.set(key, { n, at: Date.now(), refreshing: false });
+    return n;
+  });
+  const hit = reportCountCache.get(key);
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (!hit || age > REPORT_COUNT_STALE_MS) return load();
+  if (age > REPORT_COUNT_FRESH_MS && !hit.refreshing) {
+    hit.refreshing = true;
+    load().catch((e) => { hit.refreshing = false; console.log("[authorships] report count refresh failed:", e); });
+  }
+  return hit.n;
+}
+
 // POST /api/db/authorships/reports — the rows behind one canned report.
 //
 // The body is the same one the list and summary endpoints take (buildFilterBody's output) plus a
@@ -2054,6 +2084,10 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
     // authorInstitutions, because the noIdentity count needs absentCwidSet() even when the box is
     // off — a DynamoDB sweep whenever its 5-minute cache is cold.
     const wantHideCounts = (req.body || {}).includeHideCounts === true;
+    // The Canned reports menu's two counts: opt-in for the same reason. Each is a scan of
+    // person_article (about 1.4 s on production; on the dev database they ran past 39 s and the
+    // whole summary, header count included, waited on them). The client asks while the menu is open.
+    const wantReportCounts = (req.body || {}).includeReportCounts === true;
     const absentCwids = (body.hideNoIdentity || wantHideCounts) ? await absentCwidSet() : undefined;
     const absentList = absentCwids ? [...absentCwids] : [];
 
@@ -2100,12 +2134,28 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
     const whereOpts = (w: any) => (hasInstitutions ? { where: w, include: instInclude } : { where: w });
     const groupCountAttr = hasInstitutions ? fn("COUNT", fn("DISTINCT", col("AuthorshipReview.id"))) : fn("COUNT", col("id"));
 
-    const [total, single, fullname, venuefit, orcid, duplicates, conflicts, byClass, byType, bySrc, byPub, byInstitution, byAuthorInstitution, lowScoringAccepts, highScoringRejects, hiddenNoSuggestion, hiddenNoIdentity, oldPubs] = await Promise.all([
+    // The four match-class counts share one where (matchClassWhere), so they are one query with
+    // a conditional count each rather than four queries on four pool connections. DISTINCT id
+    // for the same reason countOpts sets `distinct`: the person join can repeat a row.
+    // getWhereConditions is the generator Sequelize itself builds WHERE clauses with, so each
+    // CASE reads exactly the predicate the separate count() used to send.
+    const queryGenerator: any = sequelize.getQueryInterface().queryGenerator;
+    const countIf = (w: any, as: string): any => [
+      literal(`COUNT(DISTINCT CASE WHEN ${queryGenerator.getWhereConditions(w, "AuthorshipReview", models.AuthorshipReview)} THEN \`AuthorshipReview\`.\`id\` END)`),
+      as,
+    ];
+
+    const [total, matchCounts, duplicates, conflicts, byClass, byType, bySrc, byPub, byInstitution, byAuthorInstitution, lowScoringAccepts, highScoringRejects, hiddenNoSuggestion, hiddenNoIdentity, oldPubs] = await Promise.all([
       models.AuthorshipReview.count(countOpts(where)),
-      models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, { single_candidate: true }] })),
-      models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, { single_candidate: true, top_given_match: "full" }] })),
-      models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, precisionWhere("venuefit")] })),
-      models.AuthorshipReview.count(countOpts({ [Op.and]: [matchClassWhere, precisionWhere("orcid")] })),
+      models.AuthorshipReview.findAll({
+        attributes: [
+          countIf({ single_candidate: true }, "single"),
+          countIf({ single_candidate: true, top_given_match: "full" }, "fullname"),
+          countIf(precisionWhere("venuefit"), "venuefit"),
+          countIf(precisionWhere("orcid"), "orcid"),
+        ],
+        ...whereOpts(matchClassWhere), raw: true,
+      }),
       models.AuthorshipReview.count(countOpts(dupWhere)),
       models.AuthorshipReview.count(countOpts(conflictWhere)),
       models.AuthorshipReview.findAll({ attributes: ["classification", [groupCountAttr, "n"]], ...whereOpts(matchClassWhere), group: ["classification"], raw: true }),
@@ -2142,14 +2192,9 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
             raw: true,
           })
         : Promise.resolve(undefined),
-      // Canned-report counts, for the "Canned reports" dropdown. In this Promise.all rather than
-      // a third round trip on purpose: the dropdown shows both numbers on first paint, and the
-      // list/summary pair is already the load's critical path — a separate request would add a
-      // full round trip to every /authorships open for two integers.
-      //
-      // Which also means these two queries run on EVERY /authorships load, not only when the
-      // dropdown is opened, and that is precisely why ReCiterDB PR #216's ix_assertion_score is a
-      // prerequisite for this feature and not an optimization to schedule later.
+      // Canned-report counts, for the "Canned reports" dropdown: only when the client asks
+      // (wantReportCounts, while that menu is open). They used to run on every load so the menu
+      // had its numbers on first paint; the whole summary waited on them to pay for that.
       //
       // THE DATE WINDOW AND THE INSTITUTION LIST ARE HELD NEUTRAL for both counts, and those are
       // the only exclusions here. Selecting a report resets both (selectReport in
@@ -2160,8 +2205,8 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       // worse than no number. Everything else in the body still applies: reportFilterSql() reads
       // only the four keys it can honour and is already blind to the rest, and a report is not a
       // facet of itself, so there is nothing else to exclude.
-      reportCount("lowScoringAccepts", REPORT_COUNT_BODY(body)),
-      reportCount("highScoringRejects", REPORT_COUNT_BODY(body)),
+      wantReportCounts ? reportCountCached("lowScoringAccepts", REPORT_COUNT_BODY(body)) : Promise.resolve(undefined),
+      wantReportCounts ? reportCountCached("highScoringRejects", REPORT_COUNT_BODY(body)) : Promise.resolve(undefined),
       wantHideCounts
         ? models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideNoSuggestion: false }, absentCwids), { top_cwid: null }] }))
         : Promise.resolve(undefined),
@@ -2176,6 +2221,9 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
         ? Promise.resolve(0)
         : models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideOldPubs: false }, absentCwids), beforePubYearWhere(QUEUE_MIN_PUB_YEAR)] })),
     ]);
+    const matchCount = (k: string) => Number((matchCounts as any[])[0]?.[k] || 0);
+    const single = matchCount("single"), fullname = matchCount("fullname");
+    const venuefit = matchCount("venuefit"), orcid = matchCount("orcid");
     const classes: Record<string, number> = {};
     (byClass as any[]).forEach((r) => { classes[r.classification] = Number(r.n); });
     const bySource: Record<string, number> = {};
@@ -2205,7 +2253,8 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       // Always present, unlike authorInstitutions above — these two are cheap enough to compute
       // unconditionally once the index exists, and the dropdown needs both labels populated the
       // moment it can be opened.
-      reports: { lowScoringAccepts, highScoringRejects },
+      // absent unless asked for (includeReportCounts), like authorInstitutions
+      reports: wantReportCounts ? { lowScoringAccepts, highScoringRejects } : undefined,
       // Absent (undefined drops from JSON) unless asked for — the client shows "—", never a stale 0.
       hidden: wantHideCounts ? { noSuggestion: hiddenNoSuggestion, noIdentity: hiddenNoIdentity } : undefined,
       oldPubs,
