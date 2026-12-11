@@ -2341,8 +2341,13 @@ const AuthorshipsTabs = () => {
       ));
     }
     pendingRemoved.current.add(row.id);
-    // the fractional height: offsetHeight rounds, and a stub half a pixel off moves every row below
-    const cardHeight = cardRefs.current[row.id]?.getBoundingClientRect().height;
+    // the fractional height: offsetHeight rounds, and a stub half a pixel off moves every row below.
+    // An expanded card leaves a stub the height of its row line only (the card's first child,
+    // plus the hairline): at the full height the stub was a screen of blank space with one line
+    // of text in it. The list closes up by the panel's height, as it does when a card is closed.
+    const card = cardRefs.current[row.id];
+    const rowLine = card?.dataset.expanded === "true" ? card.firstElementChild : null;
+    const cardHeight = rowLine ? rowLine.getBoundingClientRect().height + 1 : card?.getBoundingClientRect().height;
     if (stubLabel && cardHeight) {
       const afterId = slotAbove(row.id, rowsRef.current.map((x) => x.id), stubsRef.current);
       const stub: Stub<AuthorshipRow> = {
@@ -3138,7 +3143,8 @@ const AuthorshipsTabs = () => {
         // multi-candidate row is assigned by clicking a person on it (or Tab to one, then Enter):
         // that click is the decision, so there is no pick left for Y to confirm.
         if (statusView === "open" && row.single_candidate) {
-          if (row.identity_in_reciter === false) { noteRefusal(row, "accept", "no ReCiter identity"); showError(`${row.top_name || row.top_cwid} has no record in ReCiter's Identity table, so there is nothing to add this authorship to. Assign it to someone else instead.`); }
+          // no ReCiter identity: the same assign the row's ✓ sends (noIdentityAssign)
+          if (row.identity_in_reciter === false && row.top_cwid) doAction?.(row, "assign", noIdentityAssign(row));
           else doAction?.(row, "accept");
         } else if (statusView === "open") {
           noteRefusal(row, "accept", "several candidates");
@@ -4698,6 +4704,12 @@ interface CardProps {
   conflictQueue?: boolean;
 }
 
+// Accepting a row whose suggested person has no ReCiter identity is an assign to that person,
+// with the confirmation the server asks for when they are not in the directory either.
+const noIdentityAssign = (r: AuthorshipRow) => ({ cwid: r.top_cwid, ...assignConfirmFlags(false, false) });
+const NO_IDENTITY_ACCEPT_TITLE = (who: string) =>
+  `Assign to ${who} (Y). They are not in ReCiter yet: this creates their identity from the directory if they are listed there, and otherwise records the decision on this row only.`;
+
 // What a row acted on with the mouse leaves behind: its own height, so nothing below it moves.
 const StubRow = ({ stub, onUndo }: { stub: Stub<AuthorshipRow>; onUndo: () => void }) => (
   <div data-arow-stub={stub.id} style={{
@@ -4797,7 +4809,6 @@ const AuthorshipCard = ({
   // (A multi-candidate row has no ✓: clicking a person on it assigns to them.)
   const acceptBlock: string | null = noSuggestion ? "No candidate to accept"
       : topRetired ? `${r.top_cwid} is a retired CWID${r.top_superseded_by ? ` — assign it to ${r.top_superseded_by} instead` : ""}`
-        : noIdentity ? `${r.top_name || r.top_cwid} has no ReCiter identity, so there is nothing to add this authorship to — assign it to someone else`
           : alreadyRejected ? `${r.top_name || r.top_cwid} already rejected this article on their own curation page`
             : null;
   // noSuggestion: the server has nobody to reject (409), so Reject goes with Accept.
@@ -5127,8 +5138,11 @@ const AuthorshipCard = ({
             <>
               {!isMulti && (
                 <button type="button" className="pm-arow-accept" aria-label="Accept"
-                  title={acceptBlock || "Accept (Y)"} disabled={acting || !!acceptBlock}
-                  onClick={(e) => { e.stopPropagation(); onAction("accept"); }}
+                  title={acceptBlock || (noIdentity ? NO_IDENTITY_ACCEPT_TITLE(r.top_name || r.top_cwid || "") : "Accept (Y)")} disabled={acting || !!acceptBlock}
+                  // A suggested person with no ReCiter identity: ✓ is the same assign the lookup
+                  // under the row sends for them, so the server creates the identity from the
+                  // directory when it can (assignGate) and nothing has to be opened first.
+                  onClick={(e) => { e.stopPropagation(); if (noIdentity) onAction("assign", noIdentityAssign(r)); else onAction("accept"); }}
                   style={rowActBtn("accept", acting || !!acceptBlock)}>
                   <IconCheck size={14} style={{ strokeWidth: 2.5 }} />
                 </button>
