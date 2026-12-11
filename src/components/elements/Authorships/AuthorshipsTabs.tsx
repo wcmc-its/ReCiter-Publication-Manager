@@ -1935,12 +1935,14 @@ const AuthorshipsTabs = () => {
   // are still open on the server at that moment, so the request asks for that many extra and
   // the answer has them filtered out. `body` stays the plain list body: it is what the
   // staleness guard and the empty state compare.
+  const refillsInFlight = useRef(0);
   const topUp = useCallback(() => {
     const myId = ++seqRef.current;
     const body = listBody();
     const extra = pendingRemoved.current.size;
     const sent = extra ? JSON.stringify({ ...JSON.parse(body), limit: pageSize + extra }) : body;
     const call: CallMeta = { site: "topUp", guarded: true };
+    refillsInFlight.current += 1;
     recordedFetch("/api/db/authorships", {
       credentials: "same-origin", method: "POST", headers: apiHeaders, body: sent,
     }, call)
@@ -1968,7 +1970,8 @@ const AuthorshipsTabs = () => {
           return [...current, ...additions].slice(0, pageSize);
         });
       })
-      .catch((e) => { setHeldHeight(null); console.warn("[authorships] refill failed:", String(e?.message || e)); });
+      .catch((e) => { setHeldHeight(null); console.warn("[authorships] refill failed:", String(e?.message || e)); })
+      .finally(() => { refillsInFlight.current -= 1; });
   }, [listBody, page, pageSize, notStale]);
   // One refill for every action started in the same tick: a bulk run calls doActionAsync once
   // per row, and each of those asks. Not during a run of more than BULK_CHUNK rows, where the
@@ -1989,6 +1992,8 @@ const AuthorshipsTabs = () => {
   const pageSizeRef = useRef(pageSize);
   useEffect(() => { pageSizeRef.current = pageSize; }, [pageSize]);
   const topUpIfShort = useCallback(() => {
+    // a refill still on its way was sent with, or after, the action that is asking
+    if (refillsInFlight.current > 0) return;
     if (rowsRef.current.length < pageSizeRef.current) topUpRef.current?.();
   }, []);
 
@@ -2031,13 +2036,20 @@ const AuthorshipsTabs = () => {
   useEffect(() => {
     if (chipMenu === "hide") setHideCountsKey(baseSummaryBody);
   }, [chipMenu, baseSummaryBody]);
+  // The Canned reports menu's two counts are scans of person_article, so they ride the same
+  // latch, armed by opening that menu. Until the answer lands the entries show no number.
+  const [reportCountsKey, setReportCountsKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (reportAnchor) setReportCountsKey(baseSummaryBody);
+  }, [reportAnchor, baseSummaryBody]);
   const summaryBody = useMemo(
     () => JSON.stringify({
       ...buildSummaryBody(filters),
       ...(affilFacetKey === baseSummaryBody ? { includeAuthorInstitutions: true } : {}),
       ...(hideCountsKey === baseSummaryBody ? { includeHideCounts: true } : {}),
+      ...(reportCountsKey === baseSummaryBody ? { includeReportCounts: true } : {}),
     }),
-    [filters, affilFacetKey, hideCountsKey, baseSummaryBody],
+    [filters, affilFacetKey, hideCountsKey, reportCountsKey, baseSummaryBody],
   );
 
   // `summaryFor` records the exact body that produced `summary`, so the popover can tell
@@ -2329,7 +2341,8 @@ const AuthorshipsTabs = () => {
       ));
     }
     pendingRemoved.current.add(row.id);
-    const cardHeight = cardRefs.current[row.id]?.offsetHeight;
+    // the fractional height: offsetHeight rounds, and a stub half a pixel off moves every row below
+    const cardHeight = cardRefs.current[row.id]?.getBoundingClientRect().height;
     if (stubLabel && cardHeight) {
       const afterId = slotAbove(row.id, rowsRef.current.map((x) => x.id), stubsRef.current);
       const stub: Stub<AuthorshipRow> = {

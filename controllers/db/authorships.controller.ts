@@ -1897,9 +1897,9 @@ async function reportCount(report: ReportKey, body: any): Promise<number> {
   return Number(rows[0]?.n || 0);
 }
 
-// The summary's copy of reportCount(). Each count is a scan of person_article (about 1.4 s on
-// production) and the summary runs two of them on every load and after every action, for two
-// numbers in the Canned reports menu. An answer under a minute old is returned as is; up to
+// The summary's copy of reportCount(), for the two numbers in the Canned reports menu. The
+// summary asks only while that menu is open (includeReportCounts) and then again after every
+// action, so an answer under a minute old is returned as is; up to
 // ten minutes old it is returned and refreshed behind the response; older, or absent, it is
 // awaited. The report itself (authorshipReports) always reads live.
 // ponytail: one Map per pod, cleared whole at 200 keys. The key is the generated filter SQL, so
@@ -2084,6 +2084,10 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
     // authorInstitutions, because the noIdentity count needs absentCwidSet() even when the box is
     // off — a DynamoDB sweep whenever its 5-minute cache is cold.
     const wantHideCounts = (req.body || {}).includeHideCounts === true;
+    // The Canned reports menu's two counts: opt-in for the same reason. Each is a scan of
+    // person_article (about 1.4 s on production; on the dev database they ran past 39 s and the
+    // whole summary, header count included, waited on them). The client asks while the menu is open.
+    const wantReportCounts = (req.body || {}).includeReportCounts === true;
     const absentCwids = (body.hideNoIdentity || wantHideCounts) ? await absentCwidSet() : undefined;
     const absentList = absentCwids ? [...absentCwids] : [];
 
@@ -2188,14 +2192,9 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
             raw: true,
           })
         : Promise.resolve(undefined),
-      // Canned-report counts, for the "Canned reports" dropdown. In this Promise.all rather than
-      // a third round trip on purpose: the dropdown shows both numbers on first paint, and the
-      // list/summary pair is already the load's critical path — a separate request would add a
-      // full round trip to every /authorships open for two integers.
-      //
-      // Which also means these two queries run on EVERY /authorships load, not only when the
-      // dropdown is opened, and that is precisely why ReCiterDB PR #216's ix_assertion_score is a
-      // prerequisite for this feature and not an optimization to schedule later.
+      // Canned-report counts, for the "Canned reports" dropdown: only when the client asks
+      // (wantReportCounts, while that menu is open). They used to run on every load so the menu
+      // had its numbers on first paint; the whole summary waited on them to pay for that.
       //
       // THE DATE WINDOW AND THE INSTITUTION LIST ARE HELD NEUTRAL for both counts, and those are
       // the only exclusions here. Selecting a report resets both (selectReport in
@@ -2206,8 +2205,8 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       // worse than no number. Everything else in the body still applies: reportFilterSql() reads
       // only the four keys it can honour and is already blind to the rest, and a report is not a
       // facet of itself, so there is nothing else to exclude.
-      reportCountCached("lowScoringAccepts", REPORT_COUNT_BODY(body)),
-      reportCountCached("highScoringRejects", REPORT_COUNT_BODY(body)),
+      wantReportCounts ? reportCountCached("lowScoringAccepts", REPORT_COUNT_BODY(body)) : Promise.resolve(undefined),
+      wantReportCounts ? reportCountCached("highScoringRejects", REPORT_COUNT_BODY(body)) : Promise.resolve(undefined),
       wantHideCounts
         ? models.AuthorshipReview.count(countOpts({ [Op.and]: [buildWhere({ ...body, hideNoSuggestion: false }, absentCwids), { top_cwid: null }] }))
         : Promise.resolve(undefined),
@@ -2254,7 +2253,8 @@ export const authorshipSummary = async (req: NextApiRequest, res: NextApiRespons
       // Always present, unlike authorInstitutions above — these two are cheap enough to compute
       // unconditionally once the index exists, and the dropdown needs both labels populated the
       // moment it can be opened.
-      reports: { lowScoringAccepts, highScoringRejects },
+      // absent unless asked for (includeReportCounts), like authorInstitutions
+      reports: wantReportCounts ? { lowScoringAccepts, highScoringRejects } : undefined,
       // Absent (undefined drops from JSON) unless asked for — the client shows "—", never a stale 0.
       hidden: wantHideCounts ? { noSuggestion: hiddenNoSuggestion, noIdentity: hiddenNoIdentity } : undefined,
       oldPubs,
