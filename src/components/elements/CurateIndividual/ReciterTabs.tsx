@@ -13,7 +13,7 @@ import AllSourcesTab from "./AllSourcesTab";
 import AddPublicationDialog from "./AddPublicationDialog";
 import ManualEntryDialog, { ManualEntryMode } from "./ManualEntryDialog";
 import { useExternalArticles } from "./useExternalArticles";
-import { countWorks, groupExternalWorks, extStatusOf } from "../../../utils/allSources";
+import { countWorks, groupExternalWorks, extStatusOf, workHidden } from "../../../utils/allSources";
 import ImportListDialog from "./ImportListDialog";
 import { allowedPermissions } from "../../../utils/constants";
 import { useSession } from "next-auth/react";
@@ -57,9 +57,10 @@ const ReciterTabs = ({ reciterData, fullName, fetchOriginalData, noRun = false, 
   // the dialog closes.
   const [addDeepLink, setAddDeepLink] = useState<AddDeepLink | null>(incomingDeepLink);
   // The person's external (Scopus / OpenAlex / Crossref) works, for the All sources tab and its
-  // count and "N to review" pill in the tab strip.
+  // count and "N to review" pill in the tab strip. The pill leaves out works the type map hides
+  // (talks, posters, out of scope), so it matches the tab's Pending count.
   const ext = useExternalArticles(reciterData?.reciter?.personIdentifier);
-  const extCounts = React.useMemo(() => countWorks(groupExternalWorks(ext.rows)), [ext.rows]);
+  const extCounts = React.useMemo(() => countWorks(groupExternalWorks(ext.rows), workHidden), [ext.rows]);
   // 3d: the manual entry Dialog (Add publication > Enter manually, or Edit on a manual row). Only
   // with the external record store; the list route says which store answered.
   const manualOn = ext.store === 'mysql';
