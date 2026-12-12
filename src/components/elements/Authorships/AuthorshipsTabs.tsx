@@ -34,8 +34,7 @@ import { OrcidProposalLine } from "./OrcidProposal";
 import { FeedbackDialog, useAuthorshipFeedback } from "./FeedbackDialog";
 import { lastCall, markCall, noteBulk, noteRefusal, noteRows, recordedFetch } from "../../../utils/authorshipsCalls";
 import type { CallMeta } from "../../../utils/authorshipsCalls";
-import { stubsAfter, slotAbove, mergeInPlace } from "../../../utils/authorshipSlots";
-import type { Stub } from "../../../utils/authorshipSlots";
+import { mergeInPlace } from "../../../utils/authorshipSlots";
 import { captureReport, noteHover } from "../../../utils/authorshipsCapture";
 import type { FeedbackTarget, TriggerPlace } from "../../../utils/authorshipsCapture";
 import {
@@ -1763,22 +1762,20 @@ const AuthorshipsTabs = () => {
   // or an older one was read before the commit and may still carry the row, so it is filtered
   // out of those answers (notStale). A later request is trusted: undo and reopen rely on that.
   const resolvedAtSeq = useRef<Map<number, number>>(new Map());
-  // Rows acted on with the mouse leave a same-height stub in their slot, so the rows below do
-  // not slide up under the cursor (src/utils/authorshipSlots.ts). Stubs go when the pointer
-  // leaves the list, and on any filter or page change.
-  // ponytail: no timer and no cap. A curator who never moves the pointer off the list keeps
-  // every stub; add a cap if that turns out to matter.
-  const [stubs, setStubs] = useState<Stub<AuthorshipRow>[]>([]);
-  const stubsRef = useRef<Stub<AuthorshipRow>[]>([]);
-  useEffect(() => { stubsRef.current = stubs; }, [stubs]);
   // The list body the server last answered with no rows. The empty state shows only for that
   // body: an empty `rows` before the first answer, or while a refill is on its way, is not
   // "nothing matches".
   const [emptyFor, setEmptyFor] = useState<string | null>(null);
-  // Rows removed without a stub (keyboard, bulk) would collapse the list until the refill
-  // lands. The list keeps its height until the next list answer.
+  // A row acted on closes up at once; the refill puts a new row at the bottom. The list never
+  // gets shorter while the pointer is over it, though: at the end of the queue (no refill left)
+  // a shrinking list would shorten the page, the browser would pull the scroll up, and the rows
+  // would move under the cursor. So the list holds its tallest height until the pointer leaves
+  // it; the hold is blank space below the last row. Without a pointer in the list (keyboard,
+  // bulk) the hold lasts until the next list answer, as before.
   const listRef = useRef<HTMLDivElement | null>(null);
   const [heldHeight, setHeldHeight] = useState<number | null>(null);
+  const pointerInList = useRef(false);
+  const releaseHeight = useCallback(() => { if (!pointerInList.current) setHeldHeight(null); }, []);
   // Monotonic request-sequence guard shared by fetchData and topUp. Each list request captures the
   // sequence at dispatch and discards its response if a newer request has since started — last-write-
   // wins, so a stale-filter/offset response (e.g. an out-of-range offset returning {rows:[]}) can't
@@ -1900,12 +1897,12 @@ const AuthorshipsTabs = () => {
         const fetched = all.filter((row) => notStale(row.id, myId));
         // A silent refresh is laid over what is on screen instead of replacing it: server order
         // would move rows the curator is pointing at (a refill appends, so the two orders differ).
-        if (silent) setRows((current) => mergeInPlace(current, stubsRef.current, fetched));
-        else { setRows(fetched); setStubs([]); }
+        if (silent) setRows((current) => mergeInPlace(current, fetched));
+        else setRows(fetched);
         // the rows filtered out are still in the server's count
         setCount(Math.max(0, (d.count || 0) - (all.length - fetched.length)));
         setEmptyFor(fetched.length === 0 ? body : null);
-        setHeldHeight(null);
+        releaseHeight();
       })
       .catch((e) => {
         // warn, not error: the failure is handled on the page, and Next's dev overlay would
@@ -1913,12 +1910,12 @@ const AuthorshipsTabs = () => {
         console.warn("[authorships] list request failed:", String(e?.message || e));
         if (myId !== seqRef.current) return;
         // A silent refetch (after an action) keeps the rows on screen; it only says so.
-        setHeldHeight(null);
+        releaseHeight();
         if (silent) showError("Couldn't refresh the list. What you see may be out of date.");
         else { setListError(true); setRows([]); setCount(0); }
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [listBody, notStale]);
+  }, [listBody, notStale, releaseHeight]);
   useEffect(() => { refetchLatest.current = fetchData; }, [fetchData]);
 
   // Rolling queue: silently refill the visible set back up to PAGE_SIZE after a curator action —
@@ -1961,7 +1958,7 @@ const AuthorshipsTabs = () => {
         const all = uniqueById<AuthorshipRow>(d.rows || []);
         const fetched: AuthorshipRow[] = all.filter((row) => notStale(row.id, myId));
         setCount(Math.max(0, (d.count || 0) - (all.length - fetched.length)));
-        setHeldHeight(null);
+        releaseHeight();
         if (fetched.length === 0 && page > 0) { setPage((p) => Math.max(0, p - 1)); return; }
         setEmptyFor(fetched.length === 0 ? body : null);
         setRows((current) => {
@@ -1970,9 +1967,9 @@ const AuthorshipsTabs = () => {
           return [...current, ...additions].slice(0, pageSize);
         });
       })
-      .catch((e) => { setHeldHeight(null); console.warn("[authorships] refill failed:", String(e?.message || e)); })
+      .catch((e) => { releaseHeight(); console.warn("[authorships] refill failed:", String(e?.message || e)); })
       .finally(() => { refillsInFlight.current -= 1; });
-  }, [listBody, page, pageSize, notStale]);
+  }, [listBody, page, pageSize, notStale, releaseHeight]);
   // One refill for every action started in the same tick: a bulk run calls doActionAsync once
   // per row, and each of those asks. Not during a run of more than BULK_CHUNK rows, where the
   // refill would bring in rows the run is about to act on.
@@ -2317,13 +2314,12 @@ const AuthorshipsTabs = () => {
   // institutions all survive a change to any other control.
   // The bump drops a "Select all N matching" reply still in flight for the filters just left, so
   // one lane's selection cannot land in another (the ORCID match lane has its own bulk rule).
-  useEffect(() => { selectAllSeqRef.current += 1; setSelected(new Set()); setExpanded(null); setAllMatching(null); setStubs([]); },
+  useEffect(() => { selectAllSeqRef.current += 1; setSelected(new Set()); setExpanded(null); setAllMatching(null); setHeldHeight(null); },
     [filters, page]);
 
   // perform a curator action: optimistically drop the row, POST, then offer Undo (or revert on failure).
   // `extra` carries the assign cwid; the returned promise lets bulk loops await settlement.
-  // `stubLabel` is set for an action made with the mouse on the row itself: the row leaves a stub.
-  const doActionAsync = useCallback((row: AuthorshipRow, action: string, extra?: Record<string, any>, stubLabel?: string): Promise<boolean> => {
+  const doActionAsync = useCallback((row: AuthorshipRow, action: string, extra?: Record<string, any>): Promise<boolean> => {
     // #938 backstop: a no-suggestion row (top_cwid null) has nothing for accept/reject to act
     // on and the server 409s (authorships.controller.ts accept/reject cases). The card, the
     // checkboxes, and the bulk-eligibility filters above all already keep these out of reach —
@@ -2341,24 +2337,10 @@ const AuthorshipsTabs = () => {
       ));
     }
     pendingRemoved.current.add(row.id);
-    // the fractional height: offsetHeight rounds, and a stub half a pixel off moves every row below.
-    // An expanded card leaves a stub the height of its row line only (the card's first child,
-    // plus the hairline): at the full height the stub was a screen of blank space with one line
-    // of text in it. The list closes up by the panel's height, as it does when a card is closed.
-    const card = cardRefs.current[row.id];
-    const rowLine = card?.dataset.expanded === "true" ? card.firstElementChild : null;
-    const cardHeight = rowLine ? rowLine.getBoundingClientRect().height + 1 : card?.getBoundingClientRect().height;
-    if (stubLabel && cardHeight) {
-      const afterId = slotAbove(row.id, rowsRef.current.map((x) => x.id), stubsRef.current);
-      const stub: Stub<AuthorshipRow> = {
-        id: row.id, afterId, height: cardHeight, label: stubLabel, row,
-        canUndo: action !== "reopen" && action !== "verdict",
-      };
-      stubsRef.current = [...stubsRef.current.filter((x) => x.id !== row.id), stub];
-      setStubs(stubsRef.current);
-    } else {
-      setHeldHeight((h) => h ?? listRef.current?.offsetHeight ?? null);
-    }
+    const listHeight = listRef.current?.getBoundingClientRect().height;
+    if (listHeight) setHeldHeight((h) => Math.max(h ?? 0, listHeight));
+    // where the row sat, so a failed save can put it back in the same place
+    const oldIndex = rowsRef.current.findIndex((x) => x.id === row.id);
     queueRefill();
     // Keep the keyboard triage queue moving: if the row being removed is the focused one, advance
     // focus to whatever now sits at the same index (the next row), falling back to the new last row,
@@ -2407,10 +2389,12 @@ const AuthorshipsTabs = () => {
         resolvedAtSeq.current.set(row.id, seqRef.current);
         return true;
       })
-      // The stub must not go on saying the action happened. The caller's refresh puts the row
-      // back in this slot; a row parked elsewhere (possible duplicate) leaves the stub as is.
+      // Not saved: put the row back where it was. The caller's silent refresh keeps on-screen
+      // order (mergeInPlace), so it stays there; a row the server parked elsewhere (possible
+      // duplicate) drops out on that refresh.
       .catch((e) => {
-        setStubs((ss) => ss.map((x) => (x.id === row.id ? { ...x, label: "Not saved", canUndo: false, failed: true } : x)));
+        setRows((rs) => (rs.some((x) => x.id === row.id) ? rs
+          : [...rs.slice(0, Math.max(0, oldIndex)), row, ...rs.slice(Math.max(0, oldIndex))]));
         throw e;
       })
       // settled (DB write committed on success, or failed): the id no longer needs guarding.
@@ -2419,15 +2403,10 @@ const AuthorshipsTabs = () => {
   }, [queueRefill]);
 
   // single-row action with its own optimistic remove + Undo (PR-1 behaviour, extended for assign)
-  // `viaPointer`: the click was on the row (or its menu), so the row leaves a stub.
-  const doAction = useCallback((row: AuthorshipRow, action: string, extra?: Record<string, any>, viaPointer = false) => {
+  const doAction = useCallback((row: AuthorshipRow, action: string, extra?: Record<string, any>) => {
     setMenu(null);
     setActingId(row.id);
-    const stubLabel = !viaPointer ? undefined
-      : action === "reopen" ? `Reopened: ${row.wcm_author || stripHtml(row.title || "")}`
-        : action === "verdict" ? `Marked not duplicates: ${row.wcm_author || stripHtml(row.title || "")}`
-          : actionToast(action, [row], targetNameOf(row, action, extra?.cwid));
-    doActionAsync(row, action, extra, stubLabel)
+    doActionAsync(row, action, extra)
       .then(() => {
         // reopen has nothing meaningful to undo (it's already the undo of a resolution);
         // verdict ("Different papers") sets matched_pmid_verdict, not a status a Snackbar
@@ -2875,12 +2854,6 @@ const AuthorshipsTabs = () => {
     setUndo(null);
     undoRows(batch);
   }, [undo, undoRows]);
-  // A stub's own Undo. The toast only ever holds the newest action.
-  const undoStub = useCallback((stub: Stub<AuthorshipRow>) => {
-    setStubs((ss) => ss.map((x) => (x.id === stub.id ? { ...x, canUndo: false, label: "Undoing…" } : x)));
-    setUndo((u) => (u && u.rows.length === 1 && u.rows[0].id === stub.id ? null : u));
-    undoRows([stub.row]);
-  }, [undoRows]);
 
   // F12: clicking "+N more" narrows the view to the pmid. The sibling count is scoped
   // only to the status view (it deliberately ignores lane/classification/type/date), so to
@@ -3182,10 +3155,6 @@ const AuthorshipsTabs = () => {
   // No rows, no answer yet: the first load before its dates are set, or a cleared page waiting
   // for its refill.
   const awaitingRows = !loading && !listError && rows.length === 0 && !bulkProgress && !reportView && !listEmpty;
-  const stubsByAnchor = useMemo(() => stubsAfter(rows.map((r) => r.id), stubs), [rows, stubs]);
-  const stubRows = (anchor: number | null) => (stubsByAnchor.get(anchor) || []).map((st) => (
-    <StubRow key={`stub-${st.id}`} stub={st} onUndo={() => undoStub(st)} />
-  ));
   const widenedSummaryBody = useMemo(
     () => JSON.stringify(buildSummaryBody({ ...filters, ...LIKE_WIDEN_PATCH, likeAuthor: "", statusView: filters.statusView })),
     [filters],
@@ -3841,7 +3810,8 @@ const AuthorshipsTabs = () => {
         }}>
           <span /><span title="Identity-Only Score">IO</span><span>Author → suggested identity</span><span>Article</span><span style={{ width: 104 }} />
         </div>
-        <div ref={listRef} data-arow-list onMouseLeave={() => { if (stubsRef.current.length) setStubs([]); }}
+        <div ref={listRef} data-arow-list onMouseEnter={() => { pointerInList.current = true; }}
+          onMouseLeave={() => { pointerInList.current = false; setHeldHeight(null); }}
           style={heldHeight ? { minHeight: heldHeight } : undefined}>
         {(loading || awaitingRows) && <div role="status" style={{ padding: "48px 24px", textAlign: "center", fontSize: 13.5, color: "var(--pm-muted-foreground)" }}>Loading authorships…</div>}
         {/* During a bulk run every selected row leaves the page at once and the refill waits for
@@ -3867,7 +3837,6 @@ const AuthorshipsTabs = () => {
         )}
         {listEmpty && <EmptyState {...emptyState({ statusView, queueTotal: queueTotalNow, filtersOn: canReset })} onReset={resetFiltersKeepQueue}
           undoLast={lastFilter && activeFilters.length > 1 ? { label: lastFilter.label, onClick: lastFilter.remove } : undefined} />}
-        {!loading && stubRows(null)}
         {!loading && rows.map((r) => (
           <Fragment key={r.id}>
           <AuthorshipCard
@@ -3893,7 +3862,7 @@ const AuthorshipsTabs = () => {
             onFocus={() => setFocusedId(r.id)}
             onToggleExpand={() => setExpanded((e) => (e === r.id ? null : r.id))}
             onToggleSelect={() => toggleSelect(r)}
-            onAction={(action, extra) => doAction(r, action, extra, true)}
+            onAction={(action, extra) => doAction(r, action, extra)}
             onMenu={(anchor) => {
               if (feedback.enabled) menuReport.current = captureFor(statusView === "open" ? "menu" : "queue", anchor, r);
               setMenu({ anchor, row: r });
@@ -3914,7 +3883,6 @@ const AuthorshipsTabs = () => {
             onClearConflict={() => clearConflict(r.id)}
             conflictQueue={statusView === "conflicts"}
           />
-          {stubRows(r.id)}
           </Fragment>
         ))}
         </div>
@@ -4226,8 +4194,8 @@ const AuthorshipsTabs = () => {
             Assign to someone else…
           </MenuItem>
         )}
-        {statusView === "open" && <MenuItem onClick={() => menu && doAction(menu.row, "snooze", undefined, true)}>Snooze 90 days<MenuKey k="S" /></MenuItem>}
-        {statusView === "open" && <MenuItem onClick={() => menu && doAction(menu.row, "dismiss", undefined, true)}>Dismiss</MenuItem>}
+        {statusView === "open" && <MenuItem onClick={() => menu && doAction(menu.row, "snooze")}>Snooze 90 days<MenuKey k="S" /></MenuItem>}
+        {statusView === "open" && <MenuItem onClick={() => menu && doAction(menu.row, "dismiss")}>Dismiss</MenuItem>}
         {feedback.enabled && (
           // Opened after the menu has closed and given focus back to its ⋯ button, which is
           // where focus returns when the dialog closes.
@@ -4711,22 +4679,6 @@ const NO_IDENTITY_ACCEPT_TITLE = (who: string) =>
   `Assign to ${who} (Y). They are not in ReCiter yet: this creates their identity from the directory if they are listed there, and otherwise records the decision on this row only.`;
 
 // What a row acted on with the mouse leaves behind: its own height, so nothing below it moves.
-const StubRow = ({ stub, onUndo }: { stub: Stub<AuthorshipRow>; onUndo: () => void }) => (
-  <div data-arow-stub={stub.id} style={{
-    height: stub.height, boxSizing: "border-box", display: "flex", alignItems: "center", gap: 14,
-    padding: "0 16px 0 19px", borderBottom: "1px solid var(--pm-border)", background: "var(--pm-surface-2)",
-    fontSize: 13, color: stub.failed ? "var(--pm-foreground)" : "var(--pm-muted-foreground)",
-  }}>
-    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{stub.label}</span>
-    {stub.canUndo && (
-      <button type="button" onClick={onUndo}
-        style={{ font: "inherit", flexShrink: 0, border: 0, background: "none", padding: 0, fontWeight: 600, color: "var(--pm-slate)", cursor: "pointer" }}>
-        Undo
-      </button>
-    )}
-  </div>
-);
-
 const AuthorshipCard = ({
   row: r, statusView, selectable, isExpanded, isSelected, isFocused, acting, assignPrefill,
   registerRef, onFocus, onToggleExpand, onToggleSelect, onAction, onMenu, onAssignOther, onNarrowPmid,
