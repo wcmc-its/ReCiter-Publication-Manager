@@ -1156,6 +1156,13 @@ const PmidCite = ({ pmid, bare }: { pmid: number; bare?: boolean }) => {
 const scopusRecordUrl = (externalId?: string) =>
   externalId ? `https://www.scopus.com/record/display.uri?eid=2-s2.0-${externalId}&origin=inward` : undefined;
 
+// The one place a row's paper lives: PubMed for PubMed rows, else the DOI, else the source record.
+// Shared by the row title's link and the keyboard "open" command.
+const paperUrl = (r: AuthorshipRow): string | undefined =>
+  !isExternalSource(r) ? (r.pmid != null ? `https://pubmed.ncbi.nlm.nih.gov/${r.pmid}/` : undefined)
+    : r.doi ? `https://doi.org/${r.doi}`
+      : r.source === "openalex" ? openalexRecordUrl(r.external_id) : scopusRecordUrl(r.external_id);
+
 // Scopus evidence lead: no PMID — Scopus record + DOI links (mirrors PmidLink's slot).
 const ScopusLinks = ({ row: r }: { row: AuthorshipRow }) => {
   const scopusUrl = scopusRecordUrl(r.external_id);
@@ -3156,10 +3163,7 @@ const AuthorshipsTabs = () => {
       else if (cmd === "snooze") { if (statusView === "open") doAction?.(row, "snooze"); e.preventDefault(); }
       else if (cmd === "select") { toggleSelect?.(row); e.preventDefault(); }
       else if (cmd === "open") {
-        const url = isExternalSource(row)
-          ? (row.doi ? `https://doi.org/${row.doi}`
-            : row.source === "openalex" ? openalexRecordUrl(row.external_id) : scopusRecordUrl(row.external_id))
-          : `https://pubmed.ncbi.nlm.nih.gov/${row.pmid}/`;
+        const url = paperUrl(row);
         if (url) window.open(url, "_blank", "noreferrer");
         e.preventDefault();
       }
@@ -5056,8 +5060,17 @@ const AuthorshipCard = ({
 
         {/* article */}
         <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
-          <span data-title title={stripHtml(r.title)} style={{ fontSize: 13, fontWeight: 500, lineHeight: 1.4, color: "var(--pm-foreground)", ...clampStyle(2) }}
-            dangerouslySetInnerHTML={{ __html: sanitizeInlineHtml(r.title) }} />
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 6, minWidth: 0 }}>
+            <span data-title title={stripHtml(r.title)} style={{ fontSize: 13, fontWeight: 500, lineHeight: 1.4, color: "var(--pm-foreground)", minWidth: 0, ...clampStyle(2) }}
+              dangerouslySetInnerHTML={{ __html: sanitizeInlineHtml(r.title) }} />
+            {paperUrl(r) && (
+              <a href={paperUrl(r)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}
+                aria-label="Open the paper in a new tab" title="Open the paper in a new tab"
+                style={{ flex: "none", display: "inline-flex", marginTop: 2, color: "var(--pm-slate)" }}>
+                <IconExt size={13} />
+              </a>
+            )}
+          </div>
           {/* journal · date · pub type. entrez_date is the NCBI index date on PubMed rows and the
               cover / publication date on the other lanes (#927), so its label stays in the tip. */}
           <span data-meta style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)" }}>
