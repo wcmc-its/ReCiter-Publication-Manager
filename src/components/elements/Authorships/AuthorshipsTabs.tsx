@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 import Tooltip from "@mui/material/Tooltip";
 import Menu from "@mui/material/Menu";
@@ -30,9 +30,11 @@ import type { StoredConflict } from "../../../lib/acceptConflictMatches";
 import { CompareGrid, EvidenceTable, orderByEvidence, useCandidateEvidence } from "./CandidateEvidence";
 import { affiliationEmailIds, buildCandidateEvidence } from "../../../utils/candidateEvidence";
 import OrcidPanel from "./OrcidPanel";
+import { OrcidProposalLine } from "./OrcidProposal";
 import { FeedbackDialog, useAuthorshipFeedback } from "./FeedbackDialog";
 import { lastCall, markCall, noteBulk, noteRefusal, noteRows, recordedFetch } from "../../../utils/authorshipsCalls";
 import type { CallMeta } from "../../../utils/authorshipsCalls";
+import { mergeInPlace } from "../../../utils/authorshipSlots";
 import { captureReport, noteHover } from "../../../utils/authorshipsCapture";
 import type { FeedbackTarget, TriggerPlace } from "../../../utils/authorshipsCapture";
 import {
@@ -49,7 +51,7 @@ interface AuthorshipRow {
   // Scopus lane (source='scopus'): not-in-PubMed docs from the AF-ID sweep. pmid is null,
   // top_fg_score/top_io_score are null (production never scored a non-PubMed doc), and the
   // record is keyed by external_id (numeric Scopus id). OpenAlex lane (source='openalex'):
-  // conference abstracts and preprints, same shape, external_id = OpenAlex W id and pub_type =
+  // conference abstracts, conference papers and preprints, same shape, external_id = OpenAlex W id and pub_type =
   // the OpenAlex work type. PubMed rows leave these undefined.
   source?: AuthorshipSource;
   external_id?: string;
@@ -205,6 +207,7 @@ interface ActivityEntry {
   source?: AuthorshipSource;
   pmid?: number;
   external_id?: string;
+  byline_orcid?: string | null;
 }
 
 // One cwid's answer from POST /api/db/authorships/prior-names — the "NAMES ON ACCEPTED PAPERS"
@@ -298,7 +301,7 @@ interface Summary {
   conflicts?: number;
   personTypes?: Array<{ type: string; n: number }>;
   bySource?: Record<string, number>;                 // { pubmed: n, scopus: n } — source-segment counts
-  pubTypes?: Array<{ type: string; n: number }>;      // scopus pub_type facet
+  pubTypes?: Array<{ type: string; n: number }>;      // pub_type facet of the selected external lane (Scopus or OpenAlex)
   // Two institution facets over the SAME bucket keys, one per basis (see INSTITUTION_LABELS):
   // `institutions` is the person/HR basis behind IDENTITY AFFILIATION, `authorInstitutions` the
   // byline basis behind ARTICLE AFFILIATION. They are independent lists, ANDed by the server.
@@ -801,7 +804,8 @@ const buildFilterBody = (f: AuthorshipFilters) => ({
   institutionBasis: "person",
   authorAffiliations: f.selectedAuthorAffiliations,
   source: f.source,
-  pubTypes: f.source === "scopus" ? f.selectedPubTypes : [],   // pub-type facet only meaningful for scopus
+  // Same test as hasPubTypeFacet, inlined: check-authorships-filter-body runs this function on its own.
+  pubTypes: f.source === "scopus" || f.source === "openalex" ? f.selectedPubTypes : [],   // pub-type facet only on an external lane
   dateFrom: f.dateFrom,
   dateTo: f.dateTo,
   sort: f.sort,
@@ -950,6 +954,16 @@ const Tip = ({ children, ...rest }: any) => (
 
 // ---- pure helpers --------------------------------------------------------
 const hasWcm = (aff?: string) => !!aff && WCM_RE.test(aff);
+
+// The pub-type facet exists on an external lane only. Not isExternalSource: that reads the
+// "all" segment as external too.
+const hasPubTypeFacet = (source?: string) => source === "scopus" || source === "openalex";
+// OpenAlex stores its work types as slugs; Scopus types are already readable.
+const PUB_TYPE_LABELS: Record<string, string> = {
+  "conference-abstract": "Conference abstract",
+  "conference-paper": "Conference paper",
+  "preprint": "Preprint",
+};
 
 // IO color band (F2): >=90 green, 50-89 amber, <50 muted grey
 const ioColor = (v?: number) => (v == null ? "#94a3b8" : v >= 90 ? "var(--pm-slate)" : v >= 50 ? "var(--pm-amber)" : "#94a3b8");
@@ -1140,6 +1154,13 @@ const PmidCite = ({ pmid, bare }: { pmid: number; bare?: boolean }) => {
 // ---- Scopus lane bits ----------------------------------------------------
 const scopusRecordUrl = (externalId?: string) =>
   externalId ? `https://www.scopus.com/record/display.uri?eid=2-s2.0-${externalId}&origin=inward` : undefined;
+
+// The one place a row's paper lives: PubMed for PubMed rows, else the DOI, else the source record.
+// Shared by the row title's link and the keyboard "open" command.
+const paperUrl = (r: AuthorshipRow): string | undefined =>
+  !isExternalSource(r) ? (r.pmid != null ? `https://pubmed.ncbi.nlm.nih.gov/${r.pmid}/` : undefined)
+    : r.doi ? `https://doi.org/${r.doi}`
+      : r.source === "openalex" ? openalexRecordUrl(r.external_id) : scopusRecordUrl(r.external_id);
 
 // Scopus evidence lead: no PMID — Scopus record + DOI links (mirrors PmidLink's slot).
 const ScopusLinks = ({ row: r }: { row: AuthorshipRow }) => {
@@ -1484,7 +1505,14 @@ const AuthorshipsTabs = () => {
   // Held apart from `rows` because the bulk loop needs off-page rows the feed never loaded.
   const [allMatching, setAllMatching] = useState<AuthorshipRow[] | null>(null);
   const [selectingAll, setSelectingAll] = useState(false);
-  const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number } | null>(null);
+  const [bulkProgress, setBulkProgressState] = useState<{ done: number; total: number } | null>(null);
+  // True during a run of more than BULK_CHUNK rows. A ref as well as state because the early
+  // refill (queueRefill) reads it in the same tick the run starts, before any render.
+  const bulkBusy = useRef(false);
+  const setBulkProgress = useCallback((p: { done: number; total: number } | null) => {
+    bulkBusy.current = !!p;
+    setBulkProgressState(p);
+  }, []);
   // The raw text box. Debounced (300 ms) into the `search` filter below — deliberately NOT a
   // filter itself, so typing does not fire a request per keystroke.
   const [searchInput, setSearchInput] = useState("");
@@ -1597,7 +1625,13 @@ const AuthorshipsTabs = () => {
   // choosing an article affiliation never disturbs the identity list beside it (the two are
   // ANDed, not alternatives), nor sort / dates / class.
   const setSelectedAuthorAffiliations: SetFilter<"selectedAuthorAffiliations"> = useCallback((v) => setFilter("selectedAuthorAffiliations", v), [setFilter]);
-  const setSource: SetFilter<"source"> = useCallback((v) => setFilter("source", v), [setFilter]);
+  // A lane change empties the pub-type selection IN THE SAME PATCH: Scopus and OpenAlex use
+  // different type vocabularies, and clearing it in an effect afterwards let one list request go
+  // out with the new lane and the old lane's types. Only a lane CHANGE clears it (patchFilters
+  // drops an unchanged source), and a saved view restored on mount never comes through here.
+  const setSource = useCallback((v: AuthorshipFilters["source"]) => {
+    patchFilters((prev) => (prev.source === v ? {} : { source: v, selectedPubTypes: [] }));
+  }, [patchFilters]);
   const setSelectedPubTypes: SetFilter<"selectedPubTypes"> = useCallback((v) => setFilter("selectedPubTypes", v), [setFilter]);
   const setDateFrom: SetFilter<"dateFrom"> = useCallback((v) => setFilter("dateFrom", v), [setFilter]);
   const setDateTo: SetFilter<"dateTo"> = useCallback((v) => setFilter("dateTo", v), [setFilter]);
@@ -1731,6 +1765,24 @@ const AuthorshipsTabs = () => {
   // Guards the rolling-queue refill (topUp/fetchData) from resurrecting a just-actioned row when
   // a sibling action hasn't committed yet (rapid-accept race). Cleared per-id once its POST settles.
   const pendingRemoved = useRef<Set<number>>(new Set());
+  // The newest list request sent before each action's write committed. An answer to that request
+  // or an older one was read before the commit and may still carry the row, so it is filtered
+  // out of those answers (notStale). A later request is trusted: undo and reopen rely on that.
+  const resolvedAtSeq = useRef<Map<number, number>>(new Map());
+  // The list body the server last answered with no rows. The empty state shows only for that
+  // body: an empty `rows` before the first answer, or while a refill is on its way, is not
+  // "nothing matches".
+  const [emptyFor, setEmptyFor] = useState<string | null>(null);
+  // A row acted on closes up at once; the refill puts a new row at the bottom. The list never
+  // gets shorter while the pointer is over it, though: at the end of the queue (no refill left)
+  // a shrinking list would shorten the page, the browser would pull the scroll up, and the rows
+  // would move under the cursor. So the list holds its tallest height until the pointer leaves
+  // it; the hold is blank space below the last row. Without a pointer in the list (keyboard,
+  // bulk) the hold lasts until the next list answer, as before.
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const [heldHeight, setHeldHeight] = useState<number | null>(null);
+  const pointerInList = useRef(false);
+  const releaseHeight = useCallback(() => { if (!pointerInList.current) setHeldHeight(null); }, []);
   // Monotonic request-sequence guard shared by fetchData and topUp. Each list request captures the
   // sequence at dispatch and discards its response if a newer request has since started — last-write-
   // wins, so a stale-filter/offset response (e.g. an out-of-range offset returning {rows:[]}) can't
@@ -1821,6 +1873,9 @@ const AuthorshipsTabs = () => {
   // the retry fires its own fetch, which supersedes it.
   const refetchLatest = useRef<(silent?: boolean) => void>();
 
+  const notStale = useCallback((id: number, requestSeq: number) =>
+    !pendingRemoved.current.has(id) && !((resolvedAtSeq.current.get(id) ?? -1) >= requestSeq), []);
+
   const fetchData = useCallback((silent = false) => {
     const myId = ++seqRef.current;
     const body = listBody();
@@ -1845,8 +1900,16 @@ const AuthorshipsTabs = () => {
         // never show a row whose removal is still in flight (race protection, same as topUp)
         // uniqueById: rows are keyed by id, so a repeated id (the list query once fanned out on
         // duplicate `person` rows) gives React duplicate keys and leaves orphaned cards behind.
-        setRows(uniqueById<AuthorshipRow>(d.rows || []).filter((row) => !pendingRemoved.current.has(row.id)));
-        setCount(d.count || 0);
+        const all = uniqueById<AuthorshipRow>(d.rows || []);
+        const fetched = all.filter((row) => notStale(row.id, myId));
+        // A silent refresh is laid over what is on screen instead of replacing it: server order
+        // would move rows the curator is pointing at (a refill appends, so the two orders differ).
+        if (silent) setRows((current) => mergeInPlace(current, fetched));
+        else setRows(fetched);
+        // the rows filtered out are still in the server's count
+        setCount(Math.max(0, (d.count || 0) - (all.length - fetched.length)));
+        setEmptyFor(fetched.length === 0 ? body : null);
+        releaseHeight();
       })
       .catch((e) => {
         // warn, not error: the failure is handled on the page, and Next's dev overlay would
@@ -1854,11 +1917,12 @@ const AuthorshipsTabs = () => {
         console.warn("[authorships] list request failed:", String(e?.message || e));
         if (myId !== seqRef.current) return;
         // A silent refetch (after an action) keeps the rows on screen; it only says so.
+        releaseHeight();
         if (silent) showError("Couldn't refresh the list. What you see may be out of date.");
         else { setListError(true); setRows([]); setCount(0); }
       })
       .finally(() => { if (!silent) setLoading(false); });
-  }, [listBody]);
+  }, [listBody, notStale, releaseHeight]);
   useEffect(() => { refetchLatest.current = fetchData; }, [fetchData]);
 
   // Rolling queue: silently refill the visible set back up to PAGE_SIZE after a curator action —
@@ -1869,12 +1933,22 @@ const AuthorshipsTabs = () => {
   // write) is invisible. Filtering against pendingRemoved stops a refetch from resurrecting a row
   // a sibling action just removed but whose write hasn't committed yet (rapid-accept race). Steps
   // back a page only when this offset is genuinely empty, so you're never stranded on a dead tail.
+  //
+  // It is sent when the curator acts, not when the write settles (queueRefill): the writes are
+  // slow and the page used to sit short, or empty, until they finished. The rows being acted on
+  // are still open on the server at that moment, so the request asks for that many extra and
+  // the answer has them filtered out. `body` stays the plain list body: it is what the
+  // staleness guard and the empty state compare.
+  const refillsInFlight = useRef(0);
   const topUp = useCallback(() => {
     const myId = ++seqRef.current;
     const body = listBody();
+    const extra = pendingRemoved.current.size;
+    const sent = extra ? JSON.stringify({ ...JSON.parse(body), limit: pageSize + extra }) : body;
     const call: CallMeta = { site: "topUp", guarded: true };
+    refillsInFlight.current += 1;
     recordedFetch("/api/db/authorships", {
-      credentials: "same-origin", method: "POST", headers: apiHeaders, body,
+      credentials: "same-origin", method: "POST", headers: apiHeaders, body: sent,
     }, call)
       // An error body is not an empty page: without this check a failed refill zeroed the count
       // and stepped back a page. Failing quietly leaves the rows on screen as they are.
@@ -1888,19 +1962,44 @@ const AuthorshipsTabs = () => {
         }
         markCall(call, "applied");
         noteRows(d.rows, call.site);
-        const fetched: AuthorshipRow[] = uniqueById<AuthorshipRow>(d.rows || []).filter(
-          (row) => !pendingRemoved.current.has(row.id),
-        );
-        setCount(d.count || 0);
+        const all = uniqueById<AuthorshipRow>(d.rows || []);
+        const fetched: AuthorshipRow[] = all.filter((row) => notStale(row.id, myId));
+        setCount(Math.max(0, (d.count || 0) - (all.length - fetched.length)));
+        releaseHeight();
         if (fetched.length === 0 && page > 0) { setPage((p) => Math.max(0, p - 1)); return; }
+        setEmptyFor(fetched.length === 0 ? body : null);
         setRows((current) => {
           const visibleIds = new Set(current.map((r) => r.id));
           const additions = fetched.filter((r) => !visibleIds.has(r.id));
           return [...current, ...additions].slice(0, pageSize);
         });
       })
-      .catch((e) => console.warn("[authorships] refill failed:", String(e?.message || e)));
-  }, [listBody, page, pageSize]);
+      .catch((e) => { releaseHeight(); console.warn("[authorships] refill failed:", String(e?.message || e)); })
+      .finally(() => { refillsInFlight.current -= 1; });
+  }, [listBody, page, pageSize, notStale, releaseHeight]);
+  // One refill for every action started in the same tick: a bulk run calls doActionAsync once
+  // per row, and each of those asks. Not during a run of more than BULK_CHUNK rows, where the
+  // refill would bring in rows the run is about to act on.
+  const topUpRef = useRef<() => void>();
+  useEffect(() => { topUpRef.current = topUp; }, [topUp]);
+  const refillQueued = useRef(false);
+  const queueRefill = useCallback(() => {
+    if (refillQueued.current) return;
+    refillQueued.current = true;
+    queueMicrotask(() => {
+      refillQueued.current = false;
+      if (!bulkBusy.current) topUpRef.current?.();
+    });
+  }, []);
+  // After the writes settle: only if the early refill left the page short (it was superseded,
+  // or the server capped its limit).
+  const pageSizeRef = useRef(pageSize);
+  useEffect(() => { pageSizeRef.current = pageSize; }, [pageSize]);
+  const topUpIfShort = useCallback(() => {
+    // a refill still on its way was sent with, or after, the action that is asking
+    if (refillsInFlight.current > 0) return;
+    if (rowsRef.current.length < pageSizeRef.current) topUpRef.current?.();
+  }, []);
 
   // DERIVED from the filter object, never hand-listed — the same rule filterBody follows, and
   // for the same reason: a summary dependency array typed out by hand is exactly how a filter
@@ -1941,13 +2040,20 @@ const AuthorshipsTabs = () => {
   useEffect(() => {
     if (chipMenu === "hide") setHideCountsKey(baseSummaryBody);
   }, [chipMenu, baseSummaryBody]);
+  // The Canned reports menu's two counts are scans of person_article, so they ride the same
+  // latch, armed by opening that menu. Until the answer lands the entries show no number.
+  const [reportCountsKey, setReportCountsKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (reportAnchor) setReportCountsKey(baseSummaryBody);
+  }, [reportAnchor, baseSummaryBody]);
   const summaryBody = useMemo(
     () => JSON.stringify({
       ...buildSummaryBody(filters),
       ...(affilFacetKey === baseSummaryBody ? { includeAuthorInstitutions: true } : {}),
       ...(hideCountsKey === baseSummaryBody ? { includeHideCounts: true } : {}),
+      ...(reportCountsKey === baseSummaryBody ? { includeReportCounts: true } : {}),
     }),
-    [filters, affilFacetKey, hideCountsKey, baseSummaryBody],
+    [filters, affilFacetKey, hideCountsKey, reportCountsKey, baseSummaryBody],
   );
 
   // `summaryFor` records the exact body that produced `summary`, so the popover can tell
@@ -2200,7 +2306,9 @@ const AuthorshipsTabs = () => {
     if (pendingPageReset.current) { pendingPageReset.current = false; return; } // offset-0 fetch follows
     fetchData();
   }, [fetchData, datesReady]);
-  useEffect(() => { fetchSummary(); }, [fetchSummary]);
+  // Held for datesReady like the list: without it the summary was fetched once for the default
+  // filters and again for the restored view, and only the second answer was ever used.
+  useEffect(() => { if (datesReady) fetchSummary(); }, [fetchSummary, datesReady]);
   useEffect(() => { fetchRecentActivity(); }, [fetchRecentActivity]);
   // clear transient per-page UI state on deliberate navigation only (filter/sort/status/page) —
   // NOT on every `rows` change, so a silent rolling-queue refill (topUp) after a single action
@@ -2213,12 +2321,8 @@ const AuthorshipsTabs = () => {
   // institutions all survive a change to any other control.
   // The bump drops a "Select all N matching" reply still in flight for the filters just left, so
   // one lane's selection cannot land in another (the ORCID match lane has its own bulk rule).
-  useEffect(() => { selectAllSeqRef.current += 1; setSelected(new Set()); setExpanded(null); setAllMatching(null); },
+  useEffect(() => { selectAllSeqRef.current += 1; setSelected(new Set()); setExpanded(null); setAllMatching(null); setHeldHeight(null); },
     [filters, page]);
-  // pub-type facet is scopus-only — drop any selection when leaving the Scopus segment
-  // (setSelectedPubTypes is stable, and patchFilters no-ops when the list is already empty, so
-  // this cannot fire a second refetch of its own.)
-  useEffect(() => { if (source !== "scopus") setSelectedPubTypes([]); }, [source, setSelectedPubTypes]);
 
   // perform a curator action: optimistically drop the row, POST, then offer Undo (or revert on failure).
   // `extra` carries the assign cwid; the returned promise lets bulk loops await settlement.
@@ -2240,6 +2344,11 @@ const AuthorshipsTabs = () => {
       ));
     }
     pendingRemoved.current.add(row.id);
+    const listHeight = listRef.current?.getBoundingClientRect().height;
+    if (listHeight) setHeldHeight((h) => Math.max(h ?? 0, listHeight));
+    // where the row sat, so a failed save can put it back in the same place
+    const oldIndex = rowsRef.current.findIndex((x) => x.id === row.id);
+    queueRefill();
     // Keep the keyboard triage queue moving: if the row being removed is the focused one, advance
     // focus to whatever now sits at the same index (the next row), falling back to the new last row,
     // then the first remaining — or clear when nothing is left. Computed from the pre-removal index
@@ -2284,12 +2393,21 @@ const AuthorshipsTabs = () => {
           err.code = code;
           throw err;
         }
+        resolvedAtSeq.current.set(row.id, seqRef.current);
         return true;
+      })
+      // Not saved: put the row back where it was. The caller's silent refresh keeps on-screen
+      // order (mergeInPlace), so it stays there; a row the server parked elsewhere (possible
+      // duplicate) drops out on that refresh.
+      .catch((e) => {
+        setRows((rs) => (rs.some((x) => x.id === row.id) ? rs
+          : [...rs.slice(0, Math.max(0, oldIndex)), row, ...rs.slice(Math.max(0, oldIndex))]));
+        throw e;
       })
       // settled (DB write committed on success, or failed): the id no longer needs guarding.
       // Runs before the caller's .then(topUp), so this row is clear while siblings stay guarded.
       .finally(() => { pendingRemoved.current.delete(row.id); });
-  }, []);
+  }, [queueRefill]);
 
   // single-row action with its own optimistic remove + Undo (PR-1 behaviour, extended for assign)
   const doAction = useCallback((row: AuthorshipRow, action: string, extra?: Record<string, any>) => {
@@ -2309,7 +2427,7 @@ const AuthorshipsTabs = () => {
         } else if (action === "verdict") {
           toast(`Marked not duplicates: ${row.wcm_author || stripHtml(row.title || "")}`, { autoClose: 5000 });
         }
-        topUp();      // refill so the next pending authorship slides into the freed slot
+        topUpIfShort();   // the refill itself went out with the click (queueRefill)
         fetchSummary();
         fetchRecentActivity();
       })
@@ -2355,7 +2473,7 @@ const AuthorshipsTabs = () => {
         fetchData(true);
       })
       .finally(() => setActingId(null));
-  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUp]);
+  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUpIfShort]);
 
   // With a select-all-matching in force the selection includes rows this page never
   // loaded, so an on-page filter would silently shrink the batch to 20.
@@ -2406,14 +2524,14 @@ const AuthorshipsTabs = () => {
           // navigation event; the curator is mid-review of this same page.
           fetchData(true);
         }
-        else topUp();
+        else topUpIfShort();
         fetchSummary();
         fetchRecentActivity();
       })
       .finally(() => setBulkProgress(null));
     setSelected(new Set());
     setAllMatching(null);
-  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUp]);
+  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUpIfShort, setBulkProgress]);
 
   // T-950: bulk reject — same shape as doBulkAccept (chunking/allSettled/Undo/refresh), just
   // "reject" with no extra body in place of "accept". Unlike doBulkAssign there's no server
@@ -2453,14 +2571,14 @@ const AuthorshipsTabs = () => {
           // silent — same as doBulkAccept/doBulkAssign: still mid-review of this same page.
           fetchData(true);
         }
-        else topUp();
+        else topUpIfShort();
         fetchSummary();
         fetchRecentActivity();
       })
       .finally(() => setBulkProgress(null));
     setSelected(new Set());
     setAllMatching(null);
-  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUp]);
+  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUpIfShort, setBulkProgress]);
 
   // §2.5: bulk Snooze — new as a bulk action, built on the SAME per-row call the overflow
   // menu's "Snooze 90 days" already makes (doActionAsync(row, "snooze")), with doBulkAccept's
@@ -2497,14 +2615,14 @@ const AuthorshipsTabs = () => {
           // silent — same as every other bulk path: still mid-review of this same page.
           fetchData(true);
         }
-        else topUp();
+        else topUpIfShort();
         fetchSummary();
         fetchRecentActivity();
       })
       .finally(() => setBulkProgress(null));
     setSelected(new Set());
     setAllMatching(null);
-  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUp]);
+  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUpIfShort, setBulkProgress]);
   const doBulkSnooze = useCallback((batch: AuthorshipRow[]) => doBulkStatus(batch, "snooze"), [doBulkStatus]);
   const doBulkDismiss = useCallback((batch: AuthorshipRow[]) => doBulkStatus(batch, "dismiss"), [doBulkStatus]);
 
@@ -2534,14 +2652,14 @@ const AuthorshipsTabs = () => {
           showError(`Reopened ${ok.length} of ${batch.length} selected; ${failures} failed. Refreshing the list.`);
           fetchData(true);
         }
-        else topUp();
+        else topUpIfShort();
         fetchSummary();
         fetchRecentActivity();
       })
       .finally(() => setBulkProgress(null));
     setSelected(new Set());
     setAllMatching(null);
-  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUp]);
+  }, [doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUpIfShort, setBulkProgress]);
 
   // T4: union of everything the current selection proposes, for the "Assign selected (N) to…"
   // picker — "Name (cwid) — matches k of N selected", ranked k desc. Recomputed on every
@@ -2693,14 +2811,14 @@ const AuthorshipsTabs = () => {
         // success: silently refill the queue, same as doBulkAccept. failure: refresh so
         // the optimistically-removed-then-failed rows come back — silent, still mid-review.
         if (failures.length) fetchData(true);
-        else topUp();
+        else topUpIfShort();
         fetchSummary();
         fetchRecentActivity();
       })
       .finally(() => setBulkProgress(null));
     setSelected(new Set());
     setAllMatching(null);
-  }, [assignConfirm, doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUp]);
+  }, [assignConfirm, doActionAsync, fetchData, fetchSummary, fetchRecentActivity, topUpIfShort, setBulkProgress]);
 
   // "Select all N matching": pull every bulk-selectable row for the current filters, not just
   // this page. The server recomputes eligibility and omits anything the card would refuse, so
@@ -2725,10 +2843,7 @@ const AuthorshipsTabs = () => {
   }, [filterBody]);
 
   // undo = reopen over the whole batch (F4: extends PR-1's single-row undo)
-  const doUndo = useCallback(() => {
-    if (!undo) return;
-    const batch = undo.rows;
-    setUndo(null);
+  const undoRows = useCallback((batch: AuthorshipRow[]) => {
     Promise.allSettled(batch.map((row) =>
       recordedFetch("/api/db/authorships/action", {
         credentials: "same-origin", method: "POST", headers: apiHeaders,
@@ -2739,7 +2854,13 @@ const AuthorshipsTabs = () => {
       if (results.some((r) => r.status === "rejected")) showError("Undo failed for one or more rows.");
       // silent — undo restores rows in place, same as the action-catch path above.
     }).finally(() => { fetchData(true); fetchSummary(); fetchRecentActivity(); });
-  }, [undo, fetchData, fetchSummary, fetchRecentActivity]);
+  }, [fetchData, fetchSummary, fetchRecentActivity]);
+  const doUndo = useCallback(() => {
+    if (!undo) return;
+    const batch = undo.rows;
+    setUndo(null);
+    undoRows(batch);
+  }, [undo, undoRows]);
 
   // F12: clicking "+N more" narrows the view to the pmid. The sibling count is scoped
   // only to the status view (it deliberately ignores lane/classification/type/date), so to
@@ -3002,7 +3123,8 @@ const AuthorshipsTabs = () => {
         // multi-candidate row is assigned by clicking a person on it (or Tab to one, then Enter):
         // that click is the decision, so there is no pick left for Y to confirm.
         if (statusView === "open" && row.single_candidate) {
-          if (row.identity_in_reciter === false) { noteRefusal(row, "accept", "no ReCiter identity"); showError(`${row.top_name || row.top_cwid} has no record in ReCiter's Identity table, so there is nothing to add this authorship to. Assign it to someone else instead.`); }
+          // no ReCiter identity: the same assign the row's ✓ sends (noIdentityAssign)
+          if (row.identity_in_reciter === false && row.top_cwid) doAction?.(row, "assign", noIdentityAssign(row));
           else doAction?.(row, "accept");
         } else if (statusView === "open") {
           noteRefusal(row, "accept", "several candidates");
@@ -3014,10 +3136,7 @@ const AuthorshipsTabs = () => {
       else if (cmd === "snooze") { if (statusView === "open") doAction?.(row, "snooze"); e.preventDefault(); }
       else if (cmd === "select") { toggleSelect?.(row); e.preventDefault(); }
       else if (cmd === "open") {
-        const url = isExternalSource(row)
-          ? (row.doi ? `https://doi.org/${row.doi}`
-            : row.source === "openalex" ? openalexRecordUrl(row.external_id) : scopusRecordUrl(row.external_id))
-          : `https://pubmed.ncbi.nlm.nih.gov/${row.pmid}/`;
+        const url = paperUrl(row);
         if (url) window.open(url, "_blank", "noreferrer");
         e.preventDefault();
       }
@@ -3032,7 +3151,14 @@ const AuthorshipsTabs = () => {
   // unassigned authorships fall outside the current source, filters, or search."). That needs the
   // queue's size with every filter and the search cleared: one extra read of the summary route,
   // made only while the list is empty, with the like-view's widest filters and the real queue.
-  const listEmpty = !loading && !listError && rows.length === 0 && !bulkProgress && !reportView;
+  // emptyFor: the server has answered THIS list body with no rows. Without it this was true
+  // before the first answer and again between clearing a page and its refill, and each time it
+  // fetched the whole-queue summary below and flashed "nothing matches".
+  const listEmpty = !loading && !listError && rows.length === 0 && !bulkProgress && !reportView
+    && emptyFor === listBody();
+  // No rows, no answer yet: the first load before its dates are set, or a cleared page waiting
+  // for its refill.
+  const awaitingRows = !loading && !listError && rows.length === 0 && !bulkProgress && !reportView && !listEmpty;
   const widenedSummaryBody = useMemo(
     () => JSON.stringify(buildSummaryBody({ ...filters, ...LIKE_WIDEN_PATCH, likeAuthor: "", statusView: filters.statusView })),
     [filters],
@@ -3361,7 +3487,7 @@ const AuthorshipsTabs = () => {
                   : key === "all" ? Object.values(summary.bySource).reduce((a, b) => a + b, 0)
                     : summary.bySource[key] ?? 0;
                 const what = key === "scopus" ? "WCM authorships found in Scopus but NOT in PubMed (no production score)"
-                  : key === "openalex" ? "WCM conference abstracts and preprints found in OpenAlex but NOT in PubMed (no production score)"
+                  : key === "openalex" ? "WCM conference abstracts, conference papers and preprints found in OpenAlex but NOT in PubMed (no production score)"
                   : key === "pubmed" ? "Authorships from PubMed" : "All sources";
                 return (
                   <Tip key={key} title={n != null ? `${what} — ${n.toLocaleString()} in this queue` : what} placement="top" arrow>
@@ -3449,14 +3575,14 @@ const AuthorshipsTabs = () => {
               onPick={(v) => setSelectedAuthorAffiliations((s) => toggleInList(s, v))}
               onClear={() => setSelectedAuthorAffiliations([])} />
           )}
-          {/* Scopus's own facet (pub_type = subtypeDescription), so the chip exists only on the
-              Scopus tab; the source effect empties the list on the way out. */}
-          {!reportView && source === "scopus" && (
+          {/* The external lane's own facet (Scopus subtypeDescription, OpenAlex work type), so the
+              chip exists only on those tabs; the source effect empties the list on the way out. */}
+          {!reportView && hasPubTypeFacet(source) && (
             <FilterChip label="Pub type" text={chipText("Pub type", selectedPubTypes)}
               active={selectedPubTypes.length > 0}
               open={chipMenu === "pubType"} onOpen={() => openChip("pubType")} onClose={closeChip}
               options={withSelected((summary?.pubTypes || []).map((pt) => ({ key: pt.type, n: pt.n })), selectedPubTypes)
-                .map((pt) => ({ value: pt.key, label: pt.key, count: fmtCount(pt.n) }))}
+                .map((pt) => ({ value: pt.key, label: PUB_TYPE_LABELS[pt.key] || pt.key, count: fmtCount(pt.n) }))}
               empty={<div style={chipEmptyStyle}>{summary ? "No publication types" : "Loading…"}</div>}
               isChecked={(v) => selectedPubTypes.includes(v)}
               onPick={(v) => setSelectedPubTypes((s) => toggleInList(s, v))}
@@ -3688,8 +3814,10 @@ const AuthorshipsTabs = () => {
         }}>
           <span /><span title="Identity-Only Score">IO</span><span>Author → suggested identity</span><span>Article</span><span style={{ width: 104 }} />
         </div>
-        <div>
-        {loading && <div role="status" style={{ padding: "48px 24px", textAlign: "center", fontSize: 13.5, color: "var(--pm-muted-foreground)" }}>Loading authorships…</div>}
+        <div ref={listRef} data-arow-list onMouseEnter={() => { pointerInList.current = true; }}
+          onMouseLeave={() => { pointerInList.current = false; setHeldHeight(null); }}
+          style={heldHeight ? { minHeight: heldHeight } : undefined}>
+        {(loading || awaitingRows) && <div role="status" style={{ padding: "48px 24px", textAlign: "center", fontSize: 13.5, color: "var(--pm-muted-foreground)" }}>Loading authorships…</div>}
         {/* During a bulk run every selected row leaves the page at once and the refill waits for
             the whole batch, so an empty list here means "working", not "nothing matches" — the
             old message read as a dead page and invited the reload that abandons the run. */}
@@ -3714,8 +3842,8 @@ const AuthorshipsTabs = () => {
         {listEmpty && <EmptyState {...emptyState({ statusView, queueTotal: queueTotalNow, filtersOn: canReset })} onReset={resetFiltersKeepQueue}
           undoLast={lastFilter && activeFilters.length > 1 ? { label: lastFilter.label, onClick: lastFilter.remove } : undefined} />}
         {!loading && rows.map((r) => (
+          <Fragment key={r.id}>
           <AuthorshipCard
-            key={r.id}
             row={r}
             // The conflicts review queue hands the card "open": its rows ARE open rows. (The
             // duplicates queue never reaches here since PR 6; it renders DuplicatesView.)
@@ -3759,6 +3887,7 @@ const AuthorshipsTabs = () => {
             onClearConflict={() => clearConflict(r.id)}
             conflictQueue={statusView === "conflicts"}
           />
+          </Fragment>
         ))}
         </div>
         <div data-arow-foot style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 14, rowGap: 8, padding: "8px 16px", fontSize: 11.5, color: "var(--pm-muted-foreground)" }}>
@@ -4160,6 +4289,13 @@ const AuthorshipsTabs = () => {
                   )}
                 </div>
               )}
+              {/* An assigned or accepted row has left the queue, so this is where its byline iD can still
+                  be sent to Scholars for the person it went to (ORCID_PROPOSAL; renders nothing when off). */}
+              {entry.byline_orcid && entry.resolution_cwid && (entry.status === "assigned" || entry.status === "accepted") && (
+                <div style={{ fontSize: 12, color: "var(--pm-muted-foreground)" }}>
+                  <OrcidProposalLine cwid={entry.resolution_cwid} orcid={entry.byline_orcid} pmid={isExternalSource(entry) ? null : entry.pmid} compact />
+                </div>
+              )}
               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--pm-muted-foreground)" }}>
                 <span>{entry.reviewer || "—"} · {formatActivityDate(entry.resolved_at)}</span>
                 {feedback.enabled && (
@@ -4540,6 +4676,13 @@ interface CardProps {
   conflictQueue?: boolean;
 }
 
+// Accepting a row whose suggested person has no ReCiter identity is an assign to that person,
+// with the confirmation the server asks for when they are not in the directory either.
+const noIdentityAssign = (r: AuthorshipRow) => ({ cwid: r.top_cwid, ...assignConfirmFlags(false, false) });
+const NO_IDENTITY_ACCEPT_TITLE = (who: string) =>
+  `Assign to ${who} (Y). They are not in ReCiter yet: this creates their identity from the directory if they are listed there, and otherwise records the decision on this row only.`;
+
+// What a row acted on with the mouse leaves behind: its own height, so nothing below it moves.
 const AuthorshipCard = ({
   row: r, statusView, selectable, isExpanded, isSelected, isFocused, acting, assignPrefill,
   registerRef, onFocus, onToggleExpand, onToggleSelect, onAction, onMenu, onAssignOther, onNarrowPmid,
@@ -4622,7 +4765,6 @@ const AuthorshipCard = ({
   // (A multi-candidate row has no ✓: clicking a person on it assigns to them.)
   const acceptBlock: string | null = noSuggestion ? "No candidate to accept"
       : topRetired ? `${r.top_cwid} is a retired CWID${r.top_superseded_by ? ` — assign it to ${r.top_superseded_by} instead` : ""}`
-        : noIdentity ? `${r.top_name || r.top_cwid} has no ReCiter identity, so there is nothing to add this authorship to — assign it to someone else`
           : alreadyRejected ? `${r.top_name || r.top_cwid} already rejected this article on their own curation page`
             : null;
   // noSuggestion: the server has nobody to reject (409), so Reject goes with Accept.
@@ -4870,8 +5012,17 @@ const AuthorshipCard = ({
 
         {/* article */}
         <div style={{ minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
-          <span data-title title={stripHtml(r.title)} style={{ fontSize: 13, fontWeight: 500, lineHeight: 1.4, color: "var(--pm-foreground)", ...clampStyle(2) }}
-            dangerouslySetInnerHTML={{ __html: sanitizeInlineHtml(r.title) }} />
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 6, minWidth: 0 }}>
+            <span data-title title={stripHtml(r.title)} style={{ fontSize: 13, fontWeight: 500, lineHeight: 1.4, color: "var(--pm-foreground)", minWidth: 0, ...clampStyle(2) }}
+              dangerouslySetInnerHTML={{ __html: sanitizeInlineHtml(r.title) }} />
+            {paperUrl(r) && (
+              <a href={paperUrl(r)} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()}
+                aria-label="Open the paper in a new tab" title="Open the paper in a new tab"
+                style={{ flex: "none", display: "inline-flex", marginTop: 2, color: "var(--pm-slate)" }}>
+                <IconExt size={13} />
+              </a>
+            )}
+          </div>
           {/* journal · date · pub type. entrez_date is the NCBI index date on PubMed rows and the
               cover / publication date on the other lanes (#927), so its label stays in the tip. */}
           <span data-meta style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)" }}>
@@ -4952,8 +5103,11 @@ const AuthorshipCard = ({
             <>
               {!isMulti && (
                 <button type="button" className="pm-arow-accept" aria-label="Accept"
-                  title={acceptBlock || "Accept (Y)"} disabled={acting || !!acceptBlock}
-                  onClick={(e) => { e.stopPropagation(); onAction("accept"); }}
+                  title={acceptBlock || (noIdentity ? NO_IDENTITY_ACCEPT_TITLE(r.top_name || r.top_cwid || "") : "Accept (Y)")} disabled={acting || !!acceptBlock}
+                  // A suggested person with no ReCiter identity: ✓ is the same assign the lookup
+                  // under the row sends for them, so the server creates the identity from the
+                  // directory when it can (assignGate) and nothing has to be opened first.
+                  onClick={(e) => { e.stopPropagation(); if (noIdentity) onAction("assign", noIdentityAssign(r)); else onAction("accept"); }}
                   style={rowActBtn("accept", acting || !!acceptBlock)}>
                   <IconCheck size={14} style={{ strokeWidth: 2.5 }} />
                 </button>
@@ -5142,8 +5296,15 @@ const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
         <CounterpartPanel row={r} acting={acting} onAction={onAction} />
       )}
       {/* top_orcid_match is NULL when the iD maps to nobody on the roster. */}
+      {/* cwid: who "Send to Scholars" proposes the iD for. A single-candidate row's candidate; on a
+          multi-candidate row only the one live candidate the iD already points at, never a guess.
+          None in the Dismissed view: a dismissed row's candidate was turned down, so it isn't a
+          proposed person any more. Snoozed rows keep theirs; snoozing only defers the decision. */}
       {r.byline_orcid && <OrcidPanel rowId={r.id} orcid={r.byline_orcid} byline={r.wcm_author}
-        held={r.top_orcid_match != null || candidates.some((c) => c.orcid_match)} />}
+        held={r.top_orcid_match != null || candidates.some((c) => c.orcid_match)}
+        cwid={statusView === "dismissed" ? null
+          : !isMulti ? r.top_cwid : (live.filter((c) => c.orcid_match).length === 1 ? live.find((c) => c.orcid_match)!.cwid : null)}
+        pmid={isExternalSource(r) ? null : r.pmid} />}
       <RecordFooter row={r} ev={ev} />
       {/* Both row kinds, not just multi (#925 shipped it inside MultiEvidence only): a
           single-candidate row is precisely where the producer was CONFIDENTLY wrong, so it's the
