@@ -16,6 +16,8 @@ import { ShapeError } from '../../src/lib/externalRecordShape'
 import { storeTargetOf } from '../../src/utils/allSources'
 import { netidFromPartnerKey, reciterActor, PARTNER_EXTERNAL_FEEDBACK_MESSAGE } from '../../src/utils/partnerAccount'
 import { validateManualBody } from '../../src/utils/manualEntry'
+import { clearVerified } from '../../src/lib/manualReview'
+import { mayReviewToken } from '../../src/lib/authorshipFeedback'
 
 // The 3c API (plan 3b-3e, "PM API"): /api/db/external/**, plus the legacy external-article routes
 // when EXTERNAL_STORE=mysql. One switch decides the store:
@@ -219,10 +221,11 @@ export async function editExternal(id: number, patch: any, s: Session): Promise<
       const bad = validateManualBody({ ...cur, ...patch })
       if (bad) return fail(400, bad)
     }
-    return {
-      status: 200,
-      body: { statusCode: 200, external: await editRecord({ id, patch, actor: s.actor as Actor, canCurate: mayCurate(s) }) },
-    }
+    const external = await editRecord({ id, patch, actor: s.actor as Actor, canCurate: mayCurate(s) })
+    // Changed by someone outside the review (the person, a self curator): back to the
+    // Manual entries queue. A reviewer's own edit keeps the record verified.
+    if (cur?.sourceType === 'MANUAL' && !mayReviewToken(s.eff)) await clearVerified(id)
+    return { status: 200, body: { statusCode: 200, external } }
   }, 'edit')
 }
 

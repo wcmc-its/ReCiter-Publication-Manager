@@ -56,6 +56,7 @@ const SectionNav = () => {
       allowedRoleNames: ["Superuser", "Curator_All", "Curator_Self"],
     },
     { title: "Authorships", to: "/authorships", disabled: false, allowedRoleNames: ["Superuser", "Curator_All"] },
+    { title: "Manual entries", to: "/authorships/manual-entries", disabled: false, allowedRoleNames: ["Superuser", "Curator_All"] },
     { title: "Reports", to: "/report", disabled: false, allowedRoleNames: ["Superuser", "Reporter_All", "Curator_All", "Curator_Self", "Curator_Scoped"] },
   ].filter((item) => item.to === ownProxyLink || (item.to === "/search" && hasScope)
     || roles.some((role: any) => item.allowedRoleNames.includes(role.roleLabel)));
@@ -69,7 +70,8 @@ const SectionNav = () => {
   return (
     <nav className={styles.sectionNav} aria-label="Sections">
       {items.map((item) => {
-        const active = isActive(item.to);
+        // The most specific match wins: /authorships/manual-entries lights Manual entries only.
+        const active = isActive(item.to) && !items.some((o) => o.to.length > item.to.length && o.to.startsWith(item.to + "/") && isActive(o.to));
         if (item.disabled && !active) {
           return (
             <span
