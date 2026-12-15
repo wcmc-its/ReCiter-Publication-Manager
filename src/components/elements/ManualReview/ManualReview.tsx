@@ -55,6 +55,8 @@ export default function ManualReview() {
   const remove = (row: Row) => act(row, "Removed", () => call("/api/db/external/transition", { ids: [row.record.id], to: "REMOVED", note: "Removed in Manual entries review" }))
   const keepPmid = (row: Row, pmid: number) => act(row, `Kept PMID ${pmid}`, () =>
     call("/api/db/external/merge", { dropIds: [row.record.id], keepPmid: pmid, note: `Manual entry duplicates PMID ${pmid} (Manual entries review)` }))
+  const keepRecord = (row: Row, m: any) => act(row, "Merged into the other entry", () =>
+    call("/api/db/external/merge", { dropIds: [row.record.id], keepId: m.recordId, note: `Manual entry duplicates ${m.matchedId} (Manual entries review)` }))
   const findMatches = async (row: Row) => {
     const id = row.record.id
     setFound((f) => ({ ...f, [id]: "loading" }))
@@ -71,6 +73,11 @@ export default function ManualReview() {
         {pmid && m.accepted && (
           <Button size="sm" variant="ghost" disabled={busy === row.record.id} onClick={() => keepPmid(row, pmid)} sx={{ ml: 1 }}>
             Same as PMID {pmid}
+          </Button>
+        )}
+        {!pmid && m.recordId && /_EXTERNAL$/.test(String(m.type)) && (
+          <Button size="sm" variant="ghost" disabled={busy === row.record.id} onClick={() => keepRecord(row, m)} sx={{ ml: 1 }}>
+            Keep the other entry
           </Button>
         )}
         {pmid && !m.accepted && (

@@ -26,7 +26,9 @@ export function manualLint(r: any): LintIssue[] {
     if (DOI_IN_TEXT.test(title)) out.push({ field: 'title', text: 'Title contains a DOI' })
     if (title.length > 300) out.push({ field: 'title', text: 'Title is over 300 characters' })
   }
-  if (journal && (CITATION.test(journal) || YEAR.test(journal))) out.push({ field: 'journal', text: 'Journal contains a year or volume' })
+  // A year alone is normal in a conference venue ("AMIA 2023 Annual Symposium"); only a journal is flagged for it.
+  const venueHasYear = YEAR.test(journal) && !/proceedings|symposium|conference|congress|meeting|workshop/i.test(journal)
+  if (journal && (CITATION.test(journal) || venueHasYear)) out.push({ field: 'journal', text: 'Journal contains a year or volume' })
   if (!YEAR.test(String(r?.pubDate ?? ''))) out.push({ field: 'date', text: 'No year' })
   if (!authors.length) out.push({ field: 'authors', text: 'No authors' })
   // One "author" holding several people: "Smith J, Jones K, Lee M" or "Smith J and Jones K".

@@ -224,7 +224,9 @@ export async function editExternal(id: number, patch: any, s: Session): Promise<
     const external = await editRecord({ id, patch, actor: s.actor as Actor, canCurate: mayCurate(s) })
     // Changed by someone outside the review (the person, a self curator): back to the
     // Manual entries queue. A reviewer's own edit keeps the record verified.
-    if (cur?.sourceType === 'MANUAL' && !mayReviewToken(s.eff)) await clearVerified(id)
+    // editRecord hands back the unchanged record when nothing changed; that is not an edit.
+    const changed = JSON.stringify(external) !== JSON.stringify(cur)
+    if (changed && cur?.sourceType === 'MANUAL' && !mayReviewToken(s.eff)) await clearVerified(id)
     return { status: 200, body: { statusCode: 200, external } }
   }, 'edit')
 }

@@ -24,9 +24,11 @@ const plain = (m: any) => (m && typeof m.get === 'function' ? m.get({ plain: tru
 
 export async function listManualQueue() {
   const head = await sequelize.query(
-    `SELECT er.id, TRIM(CONCAT_WS(' ', p.firstName, p.middleName, p.lastName)) AS personName
+    `SELECT er.id, p.personName
        FROM external_record er
-       LEFT JOIN person p ON p.personIdentifier = er.uid
+       -- person.personIdentifier is not unique on dev: one name per uid, or rows would repeat.
+       LEFT JOIN (SELECT personIdentifier, MIN(TRIM(CONCAT_WS(' ', firstName, middleName, lastName))) AS personName
+                    FROM person GROUP BY personIdentifier) p ON p.personIdentifier = er.uid
       WHERE er.source_type = 'MANUAL' AND er.status = 'ACCEPTED' AND er.verified_at IS NULL
       ORDER BY er.added_at, er.id
       LIMIT ${QUEUE_LIMIT}`,
@@ -70,14 +72,16 @@ export async function setVerified(ids: number[], actor: { cwid: string; imperson
       { replacements: { ids }, type: QueryTypes.SELECT, transaction: t },
     ) as any[]
     if (!rows.length) return 0
+    // verified_by is the person who checked: the real admin under View as, not the target.
+    const who = actor ? (actor.impersonatedBy || actor.cwid) : null
     await sequelize.query(
       `UPDATE external_record SET verified_by = :cwid, verified_at = ${actor ? 'CURRENT_TIMESTAMP(3)' : 'NULL'} WHERE id IN (:ids)`,
-      { replacements: { ids: rows.map((r) => r.id), cwid: actor?.cwid ?? null }, transaction: t },
+      { replacements: { ids: rows.map((r) => r.id), cwid: who }, transaction: t },
     )
     if (actor) {
       await models.ExternalRecordEvent.bulkCreate(rows.map((r) => ({
         record_id: r.id, uid: r.uid, action: 'EDIT' as const, actor: actor.cwid, impersonated_by: actor.impersonatedBy ?? null,
-        note: 'Verified (Manual entries review)', diff_json: JSON.stringify({ verified_by: [r.verified_by ?? null, actor.cwid] }),
+        note: 'Verified (Manual entries review)', diff_json: JSON.stringify({ verified_by: [r.verified_by ?? null, who] }),
       })), { transaction: t })
     }
     return rows.length

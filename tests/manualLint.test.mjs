@@ -38,3 +38,9 @@ test('missing year and author problems', () => {
   assert.deepEqual(texts({ targetAuthorIndex: null }), ['Person not marked in the author list'])
   assert.deepEqual(texts({ authors: ['Albert, Paul'], targetAuthorIndex: 0 }), []) // one "Last, First" is fine
 })
+
+test('a year in a conference venue is normal', () => {
+  assert.deepEqual(texts({ journalOrVenue: 'AMIA 2023 Annual Symposium Proceedings' }), [])
+  assert.deepEqual(texts({ journalOrVenue: 'MICCAI 2021 Workshop' }), [])
+  assert.deepEqual(texts({ journalOrVenue: 'Proceedings 2020 vol 3' }), ['Journal contains a year or volume'])
+})
