@@ -36,7 +36,9 @@ test('missing year and author problems', () => {
   assert.deepEqual(texts({ authors: ['Smith J, Jones K, Albert P'], targetAuthorIndex: 0 }), ['Author list looks unsplit'])
   assert.deepEqual(texts({ authors: ['Smith J and Albert P'], targetAuthorIndex: 0 }), ['Author list looks unsplit'])
   assert.deepEqual(texts({ targetAuthorIndex: null }), ['Person not marked in the author list'])
+  assert.deepEqual(texts({ authors: ['Albert P Smith J Jones K'], targetAuthorIndex: 0 }), ['Author list looks unsplit']) // as stored after parsing
   assert.deepEqual(texts({ authors: ['Albert, Paul'], targetAuthorIndex: 0 }), []) // one "Last, First" is fine
+  assert.deepEqual(texts({ authors: ['Paul J. Albert'], targetAuthorIndex: 0 }), [])
 })
 
 test('a year in a conference venue is normal', () => {

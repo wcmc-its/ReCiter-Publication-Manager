@@ -32,7 +32,8 @@ export function manualLint(r: any): LintIssue[] {
   if (!YEAR.test(String(r?.pubDate ?? ''))) out.push({ field: 'date', text: 'No year' })
   if (!authors.length) out.push({ field: 'authors', text: 'No authors' })
   // One "author" holding several people: "Smith J, Jones K, Lee M" or "Smith J and Jones K".
-  else if (authors.length === 1 && (/,.*,/.test(authors[0]) || /\s(and|&)\s/i.test(authors[0]))) {
+  // Commas don't survive the server's name parsing, so a long single name is the other tell.
+  else if (authors.length === 1 && (/,.*,/.test(authors[0]) || /\s(and|&)\s/i.test(authors[0]) || authors[0].split(/\s+/).length >= 5)) {
     out.push({ field: 'authors', text: 'Author list looks unsplit' })
   }
   if (authors.length && r?.targetAuthorIndex == null) out.push({ field: 'authors', text: 'Person not marked in the author list' })
