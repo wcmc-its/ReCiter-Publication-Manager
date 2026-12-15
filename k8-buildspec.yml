@@ -28,9 +28,9 @@ phases:
         - |
           if expr "${BRANCH}" : ".*dev" >/dev/null; then
             sed -i.bak -e 's@RECITER-SERVICE@'"reciter-prod"'@' -e 's@RECITER-PUBMED-SERVICE@'"reciter-pubmed-dev"'@'  config/local.js;
-            aws s3 cp s3://reciter-config/config/dev/saml/idp.crt ./config/certs/idp.crt
-            aws s3 cp s3://reciter-config/config/dev/saml/reciter-saml.crt ./config/certs/reciter-saml.crt
-            aws s3 cp s3://reciter-config/config/dev/saml/reciter-saml.key ./config/certs/reciter-saml.key
+            aws s3 cp s3://reciter-config/config/dev/saml/idp.crt ./config/certs/idp.crt || exit 1
+            aws s3 cp s3://reciter-config/config/dev/saml/reciter-saml.crt ./config/certs/reciter-saml.crt || exit 1
+            aws s3 cp s3://reciter-config/config/dev/saml/reciter-saml.key ./config/certs/reciter-saml.key || exit 1
             # Rotation overlap: second SP keypair, loaded by config/saml.ts if present
             aws s3 cp s3://reciter-config/config/dev/saml/next/reciter-saml.crt ./config/certs/reciter-saml-alt.crt || true
             aws s3 cp s3://reciter-config/config/dev/saml/next/reciter-saml.key ./config/certs/reciter-saml-alt.key || true
@@ -38,9 +38,9 @@ phases:
         - |
           if expr "${BRANCH}" : ".*master" >/dev/null; then
             sed -i.bak -e 's@RECITER-SERVICE@'"reciter-prod"'@' -e 's@RECITER-PUBMED-SERVICE@'"reciter-pubmed-prod"'@'  config/local.js;
-            aws s3 cp s3://reciter-config/config/prod/saml/idp.crt ./config/certs/idp.crt
-            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.crt ./config/certs/reciter-saml.crt
-            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.key ./config/certs/reciter-saml.key
+            aws s3 cp s3://reciter-config/config/prod/saml/idp.crt ./config/certs/idp.crt || exit 1
+            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.crt ./config/certs/reciter-saml.crt || exit 1
+            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.key ./config/certs/reciter-saml.key || exit 1
             # Rotation overlap: second SP keypair, loaded by config/saml.ts if present
             aws s3 cp s3://reciter-config/config/prod/saml/next/reciter-saml.crt ./config/certs/reciter-saml-alt.crt || true
             aws s3 cp s3://reciter-config/config/prod/saml/next/reciter-saml.key ./config/certs/reciter-saml-alt.key || true
@@ -48,9 +48,9 @@ phases:
         - |
           if expr "${BRANCH}" : ".*master_Next14" >/dev/null; then
             sed -i.bak -e 's@RECITER-SERVICE@'"reciter-prod"'@' -e 's@RECITER-PUBMED-SERVICE@'"reciter-pubmed-prod"'@'  config/local.js;
-            aws s3 cp s3://reciter-config/config/prod/saml/idp.crt ./config/certs/idp.crt
-            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.crt ./config/certs/reciter-saml.crt
-            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.key ./config/certs/reciter-saml.key
+            aws s3 cp s3://reciter-config/config/prod/saml/idp.crt ./config/certs/idp.crt || exit 1
+            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.crt ./config/certs/reciter-saml.crt || exit 1
+            aws s3 cp s3://reciter-config/config/prod/saml/reciter-saml.key ./config/certs/reciter-saml.key || exit 1
           fi
         
         #- $(aws ecr get-login --no-include-email)

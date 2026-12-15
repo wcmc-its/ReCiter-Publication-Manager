@@ -18,6 +18,8 @@ import type { ExternalRejectionAttributes, ExternalRejectionCreationAttributes }
 import { ExternalDupVerdict } from "./ExternalDupVerdict";
 import type { ExternalDupVerdictAttributes, ExternalDupVerdictCreationAttributes } from "./ExternalDupVerdict";
 import { AuthorshipFeedback } from "./AuthorshipFeedback";
+import { RpmOrcidProposal } from "./RpmOrcidProposal";
+import { ScholarsPersonOrcid } from "./ScholarsPersonOrcid";
 import type { AuthorshipFeedbackAttributes, AuthorshipFeedbackCreationAttributes } from "./AuthorshipFeedback";
 import { AdminNotificationLog } from "./AdminNotificationLog";
 import type { AdminNotificationLogAttributes, AdminNotificationLogCreationAttributes } from "./AdminNotificationLog";
@@ -104,6 +106,8 @@ export {
   ExternalRejection,
   ExternalDupVerdict,
   AuthorshipFeedback,
+  RpmOrcidProposal,
+  ScholarsPersonOrcid,
   AdminDepartment,
   AdminFeedbackLog,
   AuthorshipReview,
@@ -293,6 +297,8 @@ export function initModels(sequelize: Sequelize) {
   ExternalRejection.initModel(sequelize);
   ExternalDupVerdict.initModel(sequelize);
   AuthorshipFeedback.initModel(sequelize);
+  RpmOrcidProposal.initModel(sequelize);
+  ScholarsPersonOrcid.initModel(sequelize);
 
   AdminUsersDepartment.belongsTo(AdminDepartment, { as: "department", foreignKey: "departmentID"});
   AdminDepartment.hasMany(AdminUsersDepartment, { as: "adminUsersDepartments", foreignKey: "departmentID"});
@@ -359,6 +365,8 @@ export function initModels(sequelize: Sequelize) {
     ExternalRecordEvent: ExternalRecordEvent,
     ExternalRejection: ExternalRejection,
     ExternalDupVerdict: ExternalDupVerdict,
-    AuthorshipFeedback: AuthorshipFeedback
+    AuthorshipFeedback: AuthorshipFeedback,
+    RpmOrcidProposal: RpmOrcidProposal,
+    ScholarsPersonOrcid: ScholarsPersonOrcid
   };
 }
