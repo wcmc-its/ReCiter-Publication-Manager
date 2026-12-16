@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { apiKeyOk, send, sessionOf, storeOff, type Reply, type Session } from './external.controller'
 import { externalStoreMode, getRecord } from '../../src/lib/externalStore'
 import { listManualQueue, setVerified, findMatches } from '../../src/lib/manualReview'
+import { listAcceptedDuplicates } from '../../src/lib/acceptedDuplicatesStore'
 import { mayReviewToken } from '../../src/lib/authorshipFeedback'
 import { getKnownPmidsByCwid } from '../../src/lib/goldStandardRejections'
 import { searchCrossref } from '../crossref.controller'
@@ -19,7 +20,7 @@ async function guard(req: NextApiRequest, res: NextApiResponse, method: string):
   if (externalStoreMode() !== 'mysql') { send(res, storeOff()); return null }
   const s = await sessionOf(req)
   if (!s.actor) { send(res, fail(401, 'Your session has expired. Please sign in again.')); return null }
-  if (!mayReviewToken(s.eff)) { send(res, fail(403, 'Manual entry review is limited to Curator_All and Superuser')); return null }
+  if (!mayReviewToken(s.eff)) { send(res, fail(403, 'This review is limited to Curator_All and Superuser')); return null }
   return s
 }
 
@@ -68,4 +69,11 @@ export async function manualMatchesHandler(req: NextApiRequest, res: NextApiResp
     const known = (await getKnownPmidsByCwid([rec.uid]))[rec.uid] || new Set<number>()
     return { status: 200, body: { statusCode: 200, matches: matches.map((m) => ({ ...m, accepted: m.pmid != null && known.has(Number(m.pmid)) })) } }
   })
+}
+
+// GET: accepted publications that look like copies of each other (src/lib/acceptedDuplicates).
+export async function acceptedDuplicatesHandler(req: NextApiRequest, res: NextApiResponse) {
+  const s = await guard(req, res, 'GET')
+  if (!s) return
+  return run(res, 'accepted-duplicates', async () => ({ status: 200, body: { statusCode: 200, works: await listAcceptedDuplicates(s.actor?.cwid ?? null) } }))
 }
