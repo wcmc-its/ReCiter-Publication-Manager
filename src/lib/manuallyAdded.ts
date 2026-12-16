@@ -3,18 +3,20 @@
 
 import { QueryTypes } from 'sequelize'
 import sequelize from '../db/db'
-import { FLAG_SQL, groupFlags, type FlagHit } from './manuallyAddedFlags'
+import { FLAG_SQL, FLAGS_AS_OF_SQL, groupFlags, type FlagHit } from './manuallyAddedFlags'
 
-// ponytail: the TITLE_PUBMED join walks ~1.9M person x accepted-paper pairs (~13 s on prod,
-// 12-15), so flags are cached per pod for 10 minutes. Move into the nightly if that gets slow.
-const FLAG_TTL_MS = 10 * 60 * 1000
-let flagCache: { at: number; flags: Map<number, string[]> } | null = null
+const noTable = (e: any) => { const o = e?.original || e?.parent || e; return o?.errno === 1146 || o?.code === 'ER_NO_SUCH_TABLE' }
 
-async function loadFlags(): Promise<{ at: number; flags: Map<number, string[]> }> {
-  if (flagCache && Date.now() - flagCache.at < FLAG_TTL_MS) return flagCache
-  const hits = await sequelize.query(FLAG_SQL, { type: QueryTypes.SELECT }) as FlagHit[]
-  flagCache = { at: Date.now(), flags: groupFlags(hits) }
-  return flagCache
+// Flags as of ReCiterDB's last nightly. Before its v3.25 table exists: no flags, at = null.
+async function loadFlags(): Promise<{ at: string | null; flags: Map<number, string[]> }> {
+  try {
+    const hits = await sequelize.query(FLAG_SQL, { type: QueryTypes.SELECT }) as FlagHit[]
+    const [asOf] = await sequelize.query(FLAGS_AS_OF_SQL, { type: QueryTypes.SELECT }) as { asOf: string | null }[]
+    return { at: asOf?.asOf || null, flags: groupFlags(hits) }
+  } catch (e) {
+    if (noTable(e)) return { at: null, flags: new Map() }
+    throw e
+  }
 }
 
 export const ALL_LIMIT = 2000
@@ -56,7 +58,7 @@ export async function listManuallyAdded(opts: { view: 'flagged' | 'all'; uid?: s
   return {
     rows: out,
     totals: { records: Number(totals?.records || 0), people: Number(totals?.people || 0), flagged: flags.size },
-    flagsAsOf: new Date(at).toISOString(),
+    flagsAsOf: at,
     limited: !uid && opts.view === 'all' && rows.length >= ALL_LIMIT,
   }
 }

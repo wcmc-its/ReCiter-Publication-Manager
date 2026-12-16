@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-const { groupFlags, flagText, FLAG_SQL } = await import('../src/lib/manuallyAddedFlags.ts')
+const { groupFlags, flagText, FLAG_SQL, FLAGS_AS_OF_SQL } = await import('../src/lib/manuallyAddedFlags.ts')
 
 test('flags group per record, DOI match first', () => {
   const m = groupFlags([
@@ -19,14 +19,8 @@ test('flag text', () => {
   assert.equal(flagText({ id: 1, kind: 'TITLE_PUBMED', ref: '5' }), 'same title + year as accepted PMID 5')
 })
 
-test('every PubMed comparison skips the synthetic negative pmids of external articles', () => {
-  const joins = FLAG_SQL.match(/JOIN person_article pa ON [^\n]*/g) || []
-  assert.equal(joins.length, 2)
-  for (const j of joins) assert.match(j, /pa\.pmid > 0/)
-})
-
-test('only ACCEPTED records are compared, title flags need a different DOI', () => {
-  assert.equal((FLAG_SQL.match(/e\.status = 'ACCEPTED'/g) || []).length, 3)
-  assert.match(FLAG_SQL, /o\.status = 'ACCEPTED'/)
-  assert.equal((FLAG_SQL.match(/NOT \(/g) || []).length, 2)
+test('flags come from the nightly table, only for records still ACCEPTED', () => {
+  assert.match(FLAG_SQL, /FROM external_record_flag f/)
+  assert.match(FLAG_SQL, /e\.status = 'ACCEPTED'/)
+  assert.match(FLAGS_AS_OF_SQL, /MAX\(computed_at\)/)
 })

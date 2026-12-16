@@ -99,12 +99,12 @@ export default function ManuallyAdded() {
       </div>
 
       {error && <p style={{ color: pm.red }}>{error}</p>}
-      {!data && !error && <p style={muted}>Loading… (the duplicate check can take about 15 seconds)</p>}
+      {!data && !error && <p style={muted}>Loading…</p>}
       {t && (
         <p style={muted}>
           {t.records.toLocaleString()} records for {t.people.toLocaleString()} people, {t.flagged.toLocaleString()} flagged.
           {" "}Showing {rows.length.toLocaleString()}{uid ? ` for ${uid}` : ""}{data.limited ? " (the most recent; filter by person to see theirs)" : ""}.
-          {" "}Flags as of {new Date(data.flagsAsOf).toLocaleTimeString()}.
+          {" "}{data.flagsAsOf ? `Flags as of ${new Date(data.flagsAsOf).toLocaleString()} (computed nightly).` : "Flags not computed yet (ReCiterDB nightly)."}
         </p>
       )}
       {data && rows.length === 0 && <p style={muted}>Nothing to show.</p>}

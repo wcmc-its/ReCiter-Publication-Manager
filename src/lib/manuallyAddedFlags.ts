@@ -14,38 +14,23 @@
 // The title flags are a prompt to check, not errors: many are separate issues of a recurring
 // column ("Hepatology Highlights"), some are preprint vs published versions.
 //
-// analysis_summary_article holds synthetic NEGATIVE pmids for external articles, so every PubMed
-// comparison keeps pmid > 0.
+// ReCiterDB's nightly computes the flags into external_record_flag
+// (update/computeExternalRecordFlags.py, v3.25); the live query took ~20 s on prod. The join
+// drops records whose status changed since that run.
 //
 // Pure part (no DB) so tests/manuallyAdded.test.mjs can load it.
 
 export type FlagKind = 'DOI_PUBMED' | 'TITLE_RECORD' | 'TITLE_PUBMED'
 export interface FlagHit { id: number; kind: FlagKind; ref: string }
 
-// kind / ref pinned to one collation: otherwise UNION refuses to mix the literals' connection
-// collation with the columns' (ER 1271).
-const u = (x: string) => `CONVERT(${x} USING utf8mb4) COLLATE utf8mb4_unicode_ci`
-
 export const FLAG_SQL = `
-SELECT DISTINCT e.id, ${u("'DOI_PUBMED'")} AS kind, ${u('pa.pmid')} AS ref
-  FROM external_record e
-  JOIN person_article pa ON pa.personIdentifier = e.uid AND pa.userAssertion = 'ACCEPTED' AND pa.pmid > 0
-  JOIN analysis_summary_article s ON s.pmid = pa.pmid
- WHERE e.status = 'ACCEPTED' AND e.doi_norm IS NOT NULL AND LOWER(TRIM(s.doi)) = e.doi_norm
-UNION
-SELECT DISTINCT e.id, ${u("'TITLE_RECORD'")}, ${u("CONCAT(o.source_type, ' ', COALESCE(o.doi_norm, 'no DOI'))")}
-  FROM external_record e
-  JOIN external_record o ON o.uid = e.uid AND o.title_year_key = e.title_year_key AND o.id <> e.id AND o.status = 'ACCEPTED'
- WHERE e.status = 'ACCEPTED' AND e.title_year_key IS NOT NULL AND NOT (e.doi_norm <=> o.doi_norm)
-UNION
-SELECT DISTINCT e.id, ${u("'TITLE_PUBMED'")}, ${u('pa.pmid')}
-  FROM external_record e
-  JOIN person_article pa ON pa.personIdentifier = e.uid AND pa.userAssertion = 'ACCEPTED' AND pa.pmid > 0
-  JOIN analysis_summary_article s ON s.pmid = pa.pmid
- WHERE e.status = 'ACCEPTED' AND e.title IS NOT NULL
-   AND s.articleYear = REGEXP_SUBSTR(e.pub_date, '[0-9]{4}')
-   AND TRIM(REGEXP_REPLACE(LOWER(s.articleTitle), '[^a-z0-9]+', ' ')) = TRIM(REGEXP_REPLACE(LOWER(e.title), '[^a-z0-9]+', ' '))
-   AND NOT (LOWER(TRIM(s.doi)) <=> e.doi_norm)`
+SELECT f.external_record_id AS id, f.flag AS kind, f.ref
+  FROM external_record_flag f
+  JOIN external_record e ON e.id = f.external_record_id AND e.status = 'ACCEPTED'`
+
+// When the nightly last built the table, as ISO UTC (computed_at is stored in UTC).
+export const FLAGS_AS_OF_SQL =
+  `SELECT DATE_FORMAT(MAX(computed_at), '%Y-%m-%dT%H:%i:%sZ') AS asOf FROM external_record_flag`
 
 export const flagText = (f: FlagHit): string =>
   f.kind === 'DOI_PUBMED' ? `same DOI as accepted PMID ${f.ref}`
