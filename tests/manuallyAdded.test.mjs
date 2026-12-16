@@ -19,8 +19,8 @@ test('flag text', () => {
   assert.equal(flagText({ id: 1, kind: 'TITLE_PUBMED', ref: '5' }), 'same title + year as accepted PMID 5')
 })
 
-test('flags come from the nightly table, only for records still ACCEPTED', () => {
+test('flags come from the nightly table, only for records still ACCEPTED and not yet checked', () => {
   assert.match(FLAG_SQL, /FROM external_record_flag f/)
-  assert.match(FLAG_SQL, /e\.status = 'ACCEPTED'/)
+  assert.match(FLAG_SQL, /e\.status = 'ACCEPTED' AND e\.verified_at IS NULL/)
   assert.match(FLAGS_AS_OF_SQL, /MAX\(computed_at\)/)
 })

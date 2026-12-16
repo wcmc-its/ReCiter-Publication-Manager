@@ -25,7 +25,8 @@ const ROW_SQL = (where: string, limit: string) => `
 SELECT er.id, er.uid, p.personName, er.source_type AS source, er.method, er.added_by AS addedBy,
        er.added_at AS addedAt, er.status_by AS confirmedBy, er.status_at AS confirmedAt, er.pub_type AS pubType,
        REGEXP_SUBSTR(er.pub_date, '[0-9]{4}') AS year, er.title, er.container_title AS venue, er.doi, er.pmid,
-       er.scopus_eid AS scopusEid, er.openalex_id AS openalexId
+       er.scopus_eid AS scopusEid, er.openalex_id AS openalexId,
+       er.verified_by AS checkedBy, er.verified_at AS checkedAt
   FROM external_record er
   -- person.personIdentifier is not unique on dev: one name per uid, or rows would repeat.
   LEFT JOIN (SELECT personIdentifier, MIN(TRIM(CONCAT_WS(' ', firstName, middleName, lastName))) AS personName

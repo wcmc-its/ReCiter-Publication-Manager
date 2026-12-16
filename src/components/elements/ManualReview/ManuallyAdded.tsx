@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
+import { toast } from "react-toastify"
 import { Button, pm } from "../../ui"
 import { reciterConfig } from "../../../../config/local"
 
 // All manually added publications: every ACCEPTED external record (Scopus / OpenAlex from
-// /authorships, Add search, hand-entered), read-only, with likely-duplicate "check" flags.
-// Flagged rows come first. Rows link to /curate/<uid>, where a duplicate can be removed.
+// /authorships, Add search, hand-entered), with likely-duplicate "check" flags. Flagged rows come
+// first. "Looks fine" marks a row as checked, which takes it out of Flagged; rows link to
+// /curate/<uid>, where a duplicate can be removed.
 
 const headers = { Accept: "application/json", Authorization: reciterConfig.backendApiKey }
 
@@ -29,6 +31,7 @@ type Row = {
   addedBy: string | null; addedAt: string | null; confirmedBy: string | null; confirmedAt: string | null
   pubType: string | null; year: string | null; title: string | null; venue: string | null; doi: string | null
   pmid: number | null; scopusEid: string | null; openalexId: string | null; check: string[]
+  checkedBy: string | null; checkedAt: string | null
 }
 
 const CSV_COLS: [string, (r: Row) => any][] = [
@@ -37,6 +40,7 @@ const CSV_COLS: [string, (r: Row) => any][] = [
   ["confirmed_by", (r) => r.confirmedBy], ["confirmed_on", (r) => String(r.confirmedAt || "").slice(0, 10)], ["pub_type", (r) => r.pubType],
   ["year", (r) => r.year], ["title", (r) => r.title], ["venue", (r) => r.venue], ["doi", (r) => r.doi], ["pmid", (r) => r.pmid],
   ["scopus_eid", (r) => r.scopusEid], ["openalex_id", (r) => r.openalexId],
+  ["checked_by", (r) => r.checkedBy], ["checked_on", (r) => String(r.checkedAt || "").slice(0, 10)],
 ]
 const csvCell = (v: any) => { const s = v == null ? "" : String(v); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
 
@@ -56,6 +60,7 @@ export default function ManuallyAdded() {
   const [uid, setUid] = useState("")
   const [data, setData] = useState<any>(null)
   const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     setData(null); setError(null)
@@ -69,6 +74,21 @@ export default function ManuallyAdded() {
   }, [view, uid])
   useEffect(() => { load() }, [load])
 
+  // The row stays on screen, marked as checked, so Undo is right there until the next load.
+  const setChecked = async (row: Row, verified: boolean) => {
+    setBusy(row.id)
+    try {
+      const r = await fetch("/api/db/external/manual-review/verify", {
+        credentials: "same-origin", method: "POST", headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: [row.id], verified }),
+      })
+      const json = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error(typeof json?.message === "string" ? json.message : `Request failed (${r.status})`)
+      setData((d: any) => d && ({ ...d, rows: d.rows.map((x: Row) => x.id === row.id
+        ? { ...x, checkedBy: json.verifiedBy ?? null, checkedAt: verified ? new Date().toISOString() : null } : x) }))
+    } catch (e: any) { toast.error(e.message) } finally { setBusy(null) }
+  }
+
   const rows: Row[] = data?.rows || []
   const t = data?.totals
 
@@ -80,6 +100,7 @@ export default function ManuallyAdded() {
         (Crossref, OpenAlex) and hand entry. “Check” marks a likely duplicate: the same DOI as an accepted PubMed paper,
         or the same title and year as another of the person’s publications. Title matches are often fine (separate
         issues of a recurring column, a preprint and its published version), so look before removing anything.
+        “Looks fine” records that you checked a publication and takes it out of Flagged.
       </p>
       <p style={{ ...muted, margin: "0 0 16px" }}>
         <Link href="/authorships/manual-entries">← Manual entries to review</Link>
@@ -112,7 +133,7 @@ export default function ManuallyAdded() {
         <table style={{ width: "100%", borderCollapse: "collapse", background: pm.surface }}>
           <thead>
             <tr style={{ textAlign: "left", fontSize: 13, color: pm.mutedForeground }}>
-              <th style={cell}>Check</th><th style={cell}>Person</th><th style={cell}>Publication</th><th style={cell}>Source</th><th style={cell}>Added</th>
+              <th style={cell}>Check</th><th style={cell}>Person</th><th style={cell}>Publication</th><th style={cell}>Source</th><th style={cell}>Added</th><th style={cell}></th>
             </tr>
           </thead>
           <tbody>
@@ -132,6 +153,16 @@ export default function ManuallyAdded() {
                 <td style={{ ...cell, width: 150 }}>
                   {String(r.addedAt || "").slice(0, 10)}{r.addedBy ? ` by ${r.addedBy}` : ""}
                   {r.confirmedBy && r.confirmedBy !== r.addedBy && <div style={muted}>confirmed by {r.confirmedBy}</div>}
+                </td>
+                <td style={{ ...cell, width: 130 }}>
+                  {r.checkedAt ? (
+                    <>
+                      <div style={muted}>Checked {String(r.checkedAt).slice(0, 10)}{r.checkedBy ? ` by ${r.checkedBy}` : ""}</div>
+                      <Button size="sm" variant="ghost" disabled={busy === r.id} onClick={() => setChecked(r, false)}>Undo</Button>
+                    </>
+                  ) : (
+                    <Button size="sm" disabled={busy === r.id} onClick={() => setChecked(r, true)}>Looks fine</Button>
+                  )}
                 </td>
               </tr>
             ))}
