@@ -29,6 +29,7 @@ import { curatorConflictMessage, matchIdText, matchWhereText, parseStoredConflic
 import type { StoredConflict } from "../../../lib/acceptConflictMatches";
 import { CompareGrid, EvidenceTable, orderByEvidence, useCandidateEvidence } from "./CandidateEvidence";
 import { affiliationEmailIds, buildCandidateEvidence } from "../../../utils/candidateEvidence";
+import AcceptedDuplicates from "./AcceptedDuplicates";
 import OrcidPanel from "./OrcidPanel";
 import { OrcidProposalLine } from "./OrcidProposal";
 import { FeedbackDialog, useAuthorshipFeedback } from "./FeedbackDialog";
@@ -6036,15 +6037,25 @@ const DuplicatesView = ({ rows, loading, listError, actingId, onRetry, onAction,
   onRetry: () => void; onAction: (r: AuthorshipRow, action: string, extra?: Record<string, any>) => void; onBack: () => void;
   empty: { title: string; body: string; canReset: boolean } | null; onReset: () => void;
   pager: { page: number; totalPages: number; count: number; setPage: (f: (p: number) => number) => void } | null;
-}) => (
+}) => {
+  // Two piles: the open authorships below, and publications people have already accepted twice.
+  const [pile, setPile] = useState<"waiting" | "accepted">("waiting");
+  return (
   <div data-dups-view>
     <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "12px 16px", borderBottom: "1px solid var(--pm-border)", background: "var(--pm-surface-2)" }}>
       <div style={{ display: "flex", flexDirection: "column", gap: 2, flex: "1 1 320px", minWidth: 0 }}>
         <span style={{ fontSize: 14, fontWeight: 600, color: "var(--pm-foreground)" }}>Duplicate records</span>
-        <span style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)" }}>The same paper came in from both PubMed and Scopus. Keep one record so the authorship is counted once.</span>
+        <span style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)" }}>{pile === "waiting"
+          ? "The same paper came in from both PubMed and Scopus. Keep one record so the authorship is counted once."
+          : "Publications people have already accepted more than once. The filters above don’t apply here."}</span>
+      </div>
+      <div role="group" aria-label="Which duplicates" style={{ display: "flex", gap: 6 }}>
+        <Button size="sm" variant={pile === "waiting" ? "primary" : "secondary"} aria-pressed={pile === "waiting"} onClick={() => setPile("waiting")}>Not accepted yet</Button>
+        <Button size="sm" variant={pile === "accepted" ? "primary" : "secondary"} aria-pressed={pile === "accepted"} onClick={() => setPile("accepted")}>Already accepted</Button>
       </div>
       <Button variant="ghost" size="sm" onClick={onBack}>Back to open queue</Button>
     </div>
+    {pile === "accepted" ? <AcceptedDuplicates /> : (<>
     {loading && <div role="status" style={{ padding: "48px 24px", textAlign: "center", fontSize: 13.5, color: "var(--pm-muted-foreground)" }}>Loading duplicate records…</div>}
     {!loading && listError && (
       <div role="alert" style={{ padding: "40px 24px", textAlign: "center" }}>
@@ -6066,8 +6077,10 @@ const DuplicatesView = ({ rows, loading, listError, actingId, onRetry, onAction,
         <button type="button" disabled={pager.page + 1 >= pager.totalPages} onClick={() => pager.setPage((p) => p + 1)} style={pagerBtn(pager.page + 1 >= pager.totalPages)}>Next</button>
       </div>
     )}
+    </>)}
   </div>
-);
+  );
+};
 
 // ---- Duplicate records (UI refresh PR 6, prototype markup ~1237-1268) ----------------------
 // The duplicates queue as pairs instead of authorship rows: a grey band with the queue's title
