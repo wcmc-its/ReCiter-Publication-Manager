@@ -94,7 +94,7 @@ export default function ManuallyAdded() {
 
   return (
     <div style={{ padding: "24px 32px", maxWidth: 1300 }}>
-      <h1 style={{ fontSize: 24, margin: "0 0 4px" }}>Manually added publications</h1>
+      <h1 style={{ fontSize: 24, margin: "0 0 4px" }}>Publications from outside PubMed</h1>
       <p style={{ ...muted, margin: "0 0 4px" }}>
         Every confirmed publication that came from outside PubMed: Scopus or OpenAlex from Authorships, Add search
         (Crossref, OpenAlex) and hand entry. “Check” marks a likely duplicate: the same DOI as an accepted PubMed paper,

@@ -31,9 +31,10 @@ const run = async (res: NextApiResponse, label: string, fn: () => Promise<Reply>
   }
 }
 
+// GET ?view=all: every hand-entered record, verified ones too. Default: the ones to review.
 export async function manualQueueHandler(req: NextApiRequest, res: NextApiResponse) {
   if (!(await guard(req, res, 'GET'))) return
-  return run(res, 'list', async () => ({ status: 200, body: { statusCode: 200, rows: await listManualQueue() } }))
+  return run(res, 'list', async () => ({ status: 200, body: { statusCode: 200, rows: await listManualQueue(req.query.view === 'all') } }))
 }
 
 // GET ?view=flagged|all&uid=: every ACCEPTED external record, with likely-duplicate flags

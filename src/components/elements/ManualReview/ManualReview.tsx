@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react"
+import React, { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { toast } from "react-toastify"
 import { Button, pm } from "../../ui"
@@ -6,7 +6,8 @@ import { reciterConfig } from "../../../../config/local"
 import ManualEntryDialog from "../CurateIndividual/ManualEntryDialog"
 import { manualDateText } from "../../../utils/manualEntry"
 
-// The Manual entries review queue: every hand-entered record no curator has verified yet, with
+// Manual entries: the hand-entered records no curator has verified yet (To review), or every one
+// of them (All, where a verified entry can be put back in the queue), with
 // what the server found (already in the person's record, formatting issues). Verify takes it off
 // the queue; Same as PMID keeps the PubMed record instead; Edit and Remove are the usual ones.
 
@@ -26,21 +27,28 @@ const chip = (tone: "warn" | "info" | "ok"): React.CSSProperties => ({
 const cell: React.CSSProperties = { padding: "12px 10px", borderBottom: `1px solid ${pm.border}`, verticalAlign: "top" }
 const muted: React.CSSProperties = { color: pm.mutedForeground, fontSize: 13 }
 
-type Row = { record: any; personName: string | null; matches: any[]; lint: { field: string; text: string }[] }
+type Row = { record: any; personName: string | null; verifiedBy: string | null; verifiedAt: string | null; matches: any[]; lint: { field: string; text: string }[] }
 
 const pmidOf = (m: any): number | null => (/^\d+$/.test(String(m.matchedId ?? m.pmid ?? "")) ? Number(m.matchedId ?? m.pmid) : null)
 
 export default function ManualReview() {
+  const [view, setView] = useState<"review" | "all">("review")
   const [rows, setRows] = useState<Row[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<number | null>(null)
   const [found, setFound] = useState<Record<number, any[] | "loading">>({})
   const [editing, setEditing] = useState<Row | null>(null)
 
+  const loadNo = useRef(0)
   const load = useCallback(async () => {
-    try { setError(null); setRows((await call("/api/db/external/manual-review")).rows || []) } catch (e: any) { setError(e.message) }
-  }, [])
-  useEffect(() => { load() }, [load])
+    const n = ++loadNo.current // a slower answer for the other tab must not replace this one
+    try {
+      setError(null)
+      const r = await call(`/api/db/external/manual-review?view=${view}`)
+      if (n === loadNo.current) setRows(r.rows || [])
+    } catch (e: any) { if (n === loadNo.current) setError(e.message) }
+  }, [view])
+  useEffect(() => { setRows(null); load() }, [load])
 
   const act = async (row: Row, label: string, fn: () => Promise<any>) => {
     setBusy(row.record.id)
@@ -52,7 +60,18 @@ export default function ManualReview() {
       toast.error(e.message)
     } finally { setBusy(null) }
   }
-  const verify = (row: Row) => act(row, "Verified", () => call("/api/db/external/manual-review/verify", { ids: [row.record.id] }))
+  const verify = async (row: Row, verified = true) => {
+    const post = () => call("/api/db/external/manual-review/verify", { ids: [row.record.id], verified })
+    if (view === "review") return act(row, "Verified", post)
+    // In All the row stays, with its new state.
+    setBusy(row.record.id)
+    try {
+      const r = await post()
+      toast.success(`${verified ? "Verified" : "Back in the review queue"}: “${row.record.title}”`)
+      setRows((rs) => (rs || []).map((x) => x.record.id === row.record.id
+        ? { ...x, verifiedBy: r.verifiedBy ?? null, verifiedAt: verified ? new Date().toISOString() : null } : x))
+    } catch (e: any) { toast.error(e.message) } finally { setBusy(null) }
+  }
   const remove = (row: Row) => act(row, "Removed", () => call("/api/db/external/transition", { ids: [row.record.id], to: "REMOVED", note: "Removed in Manual entries review" }))
   const keepPmid = (row: Row, pmid: number) => act(row, `Kept PMID ${pmid}`, () =>
     call("/api/db/external/merge", { dropIds: [row.record.id], keepPmid: pmid, note: `Manual entry duplicates PMID ${pmid} (Manual entries review)` }))
@@ -92,16 +111,20 @@ export default function ManualReview() {
     <div style={{ padding: "24px 32px", maxWidth: 1200 }}>
       <h1 style={{ fontSize: 24, margin: "0 0 4px" }}>Manual entries</h1>
       <p style={{ ...muted, margin: "0 0 20px" }}>
-        Publications entered by hand that no curator has checked yet. Verify the ones that are fine; if a match is
-        already in the person’s record, keep that one instead.{" "}
-        <Link href="/authorships/manual-entries/all">All manually added publications →</Link>
+        Publications someone typed in by hand. Verify the ones that are fine; if a match is already in the person’s
+        record, keep that one instead. All also shows the verified ones, so you can revisit them.{" "}
+        <Link href="/authorships/manual-entries/all">Publications added from Scopus, OpenAlex and Crossref →</Link>
       </p>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        <Button size="sm" variant={view === "review" ? "primary" : undefined} aria-pressed={view === "review"} onClick={() => setView("review")}>To review</Button>
+        <Button size="sm" variant={view === "all" ? "primary" : undefined} aria-pressed={view === "all"} onClick={() => setView("all")}>All</Button>
+      </div>
       {error && <p style={{ color: pm.red }}>{error}</p>}
       {!rows && !error && <p style={muted}>Loading…</p>}
-      {rows && rows.length === 0 && <p style={muted}>Nothing to review.</p>}
+      {rows && rows.length === 0 && <p style={muted}>{view === "all" ? "No publications have been entered by hand." : "Nothing to review."}</p>}
       {rows && rows.length > 0 && (
         <>
-          <p style={muted}>{rows.length} to review</p>
+          <p style={muted}>{view === "all" ? `${rows.length} entered by hand, ${rows.filter((r) => !r.verifiedAt).length} to review` : `${rows.length} to review`}</p>
           <table style={{ width: "100%", borderCollapse: "collapse", background: pm.surface }}>
             <thead>
               <tr style={{ textAlign: "left", fontSize: 13, color: pm.mutedForeground }}>
@@ -136,7 +159,14 @@ export default function ManualReview() {
                     </td>
                     <td style={{ ...cell, width: 150, whiteSpace: "nowrap" }}>
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                        <Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => verify(row)}>Verify</Button>
+                        {row.verifiedAt ? (
+                          <>
+                            <div style={{ ...muted, whiteSpace: "normal" }}>Verified {String(row.verifiedAt).slice(0, 10)}{row.verifiedBy ? ` by ${row.verifiedBy}` : ""}</div>
+                            <Button size="sm" disabled={busy === r.id} onClick={() => verify(row, false)}>Review again</Button>
+                          </>
+                        ) : (
+                          <Button size="sm" variant="primary" disabled={busy === r.id} onClick={() => verify(row)}>Verify</Button>
+                        )}
                         <Button size="sm" disabled={busy === r.id} onClick={() => setEditing(row)}>Edit</Button>
                         <Button size="sm" disabled={busy === r.id || f === "loading"} onClick={() => findMatches(row)}>Find matches</Button>
                         <Button size="sm" variant="danger" disabled={busy === r.id} onClick={() => remove(row)}>Remove</Button>

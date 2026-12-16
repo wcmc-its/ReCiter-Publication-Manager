@@ -1,5 +1,5 @@
 // The Manual entries review queue (/authorships/manual-entries): hand-entered records
-// (source_type MANUAL, ACCEPTED) that no curator has verified yet, each with
+// (source_type MANUAL, ACCEPTED), by default only those no curator has verified yet, each with
 //   - dup:  checkExternalDup run again now, so a work that reached the person's record after
 //           it was entered by hand (PubMed candidate, accepted PMID, another source) shows up;
 //   - lint: formatting issues (manualLint).
@@ -22,18 +22,19 @@ const QUEUE_LIMIT = 500
 
 const plain = (m: any) => (m && typeof m.get === 'function' ? m.get({ plain: true }) : m)
 
-export async function listManualQueue() {
+// all: verified entries too, newest first, so they can be revisited.
+export async function listManualQueue(all = false) {
   const head = await sequelize.query(
-    `SELECT er.id, p.personName
+    `SELECT er.id, p.personName, er.verified_by AS verifiedBy, er.verified_at AS verifiedAt
        FROM external_record er
        -- person.personIdentifier is not unique on dev: one name per uid, or rows would repeat.
        LEFT JOIN (SELECT personIdentifier, MIN(TRIM(CONCAT_WS(' ', firstName, middleName, lastName))) AS personName
                     FROM person GROUP BY personIdentifier) p ON p.personIdentifier = er.uid
-      WHERE er.source_type = 'MANUAL' AND er.status = 'ACCEPTED' AND er.verified_at IS NULL
-      ORDER BY er.added_at, er.id
+      WHERE er.source_type = 'MANUAL' AND er.status = 'ACCEPTED' ${all ? '' : 'AND er.verified_at IS NULL'}
+      ORDER BY ${all ? 'er.added_at DESC, er.id DESC' : 'er.added_at, er.id'}
       LIMIT ${QUEUE_LIMIT}`,
     { type: QueryTypes.SELECT },
-  ) as { id: number; personName: string | null }[]
+  ) as { id: number; personName: string | null; verifiedBy: string | null; verifiedAt: string | null }[]
   if (!head.length) return []
   const rows = (await models.ExternalRecord.findAll({ where: { id: head.map((h) => Number(h.id)) } })).map(plain)
   const byId = new Map(rows.map((r: any) => [Number(r.id), r]))
@@ -55,6 +56,8 @@ export async function listManualQueue() {
     return {
       record,
       personName: h.personName || null,
+      verifiedBy: h.verifiedBy || null,
+      verifiedAt: h.verifiedAt || null,
       // A PMID match the person has already accepted can be merged into straight away.
       matches: dup.matches.map((m: any) => ({ ...m, accepted: /^\d+$/.test(String(m.matchedId)) && known.has(Number(m.matchedId)) })),
       lint: manualLint(record),
