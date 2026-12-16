@@ -65,14 +65,13 @@ export async function listManualQueue(all = false) {
   }).filter(Boolean)
 }
 
-// Verify (cwid set) or un-verify (null), any source: hand-entered from the queue, the rest from
-// the "All manually added" list (Looks fine / Undo). One EDIT event per record keeps the audit trail in
+// Verify (cwid set) or un-verify (null). One EDIT event per record keeps the audit trail in
 // external_record_event, whose action ENUM has no VERIFY.
 export async function setVerified(ids: number[], actor: { cwid: string; impersonatedBy?: string | null } | null) {
   if (!ids.length) return 0
   return sequelize.transaction(async (t) => {
     const rows = await sequelize.query(
-      `SELECT id, uid, verified_by, verified_at FROM external_record WHERE id IN (:ids) FOR UPDATE`,
+      `SELECT id, uid, verified_by, verified_at FROM external_record WHERE id IN (:ids) AND source_type = 'MANUAL' FOR UPDATE`,
       { replacements: { ids }, type: QueryTypes.SELECT, transaction: t },
     ) as any[]
     if (!rows.length) return 0

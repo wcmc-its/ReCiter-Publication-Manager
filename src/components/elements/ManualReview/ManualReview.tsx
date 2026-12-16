@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from "react"
-import Link from "next/link"
 import { toast } from "react-toastify"
 import { Button, pm } from "../../ui"
 import { reciterConfig } from "../../../../config/local"
@@ -112,8 +111,7 @@ export default function ManualReview() {
       <h1 style={{ fontSize: 24, margin: "0 0 4px" }}>Manual entries</h1>
       <p style={{ ...muted, margin: "0 0 20px" }}>
         Publications someone typed in by hand. Verify the ones that are fine; if a match is already in the person’s
-        record, keep that one instead. All also shows the verified ones, so you can revisit them.{" "}
-        <Link href="/authorships/manual-entries/all">Publications added from Scopus, OpenAlex and Crossref →</Link>
+        record, keep that one instead. All also shows the verified ones, so you can revisit them.
       </p>
       <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
         <Button size="sm" variant={view === "review" ? "primary" : undefined} aria-pressed={view === "review"} onClick={() => setView("review")}>To review</Button>

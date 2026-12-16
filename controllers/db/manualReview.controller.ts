@@ -2,7 +2,6 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import { apiKeyOk, send, sessionOf, storeOff, type Reply, type Session } from './external.controller'
 import { externalStoreMode, getRecord } from '../../src/lib/externalStore'
 import { listManualQueue, setVerified, findMatches } from '../../src/lib/manualReview'
-import { listManuallyAdded } from '../../src/lib/manuallyAdded'
 import { mayReviewToken } from '../../src/lib/authorshipFeedback'
 import { getKnownPmidsByCwid } from '../../src/lib/goldStandardRejections'
 import { searchCrossref } from '../crossref.controller'
@@ -35,15 +34,6 @@ const run = async (res: NextApiResponse, label: string, fn: () => Promise<Reply>
 export async function manualQueueHandler(req: NextApiRequest, res: NextApiResponse) {
   if (!(await guard(req, res, 'GET'))) return
   return run(res, 'list', async () => ({ status: 200, body: { statusCode: 200, rows: await listManualQueue(req.query.view === 'all') } }))
-}
-
-// GET ?view=flagged|all&uid=: every ACCEPTED external record, with likely-duplicate flags
-// (/authorships/manual-entries/all).
-export async function manuallyAddedHandler(req: NextApiRequest, res: NextApiResponse) {
-  if (!(await guard(req, res, 'GET'))) return
-  const view = req.query.view === 'all' ? 'all' : 'flagged'
-  const uid = typeof req.query.uid === 'string' ? req.query.uid : null
-  return run(res, 'manually-added', async () => ({ status: 200, body: { statusCode: 200, ...(await listManuallyAdded({ view, uid })) } }))
 }
 
 // POST {ids[], verified?: boolean (default true)}
