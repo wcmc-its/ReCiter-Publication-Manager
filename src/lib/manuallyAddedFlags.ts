@@ -16,7 +16,9 @@
 //
 // ReCiterDB's nightly computes the flags into external_record_flag
 // (update/computeExternalRecordFlags.py, v3.25); the live query took ~20 s on prod. The join
-// drops records whose status changed since that run.
+// drops records whose status changed since that run, and the ones a curator marked as checked.
+// ponytail: a checked record stays unflagged even if a new duplicate turns up later; compare
+// verified_at with a first-seen date on the flag row if that starts to matter.
 //
 // Pure part (no DB) so tests/manuallyAdded.test.mjs can load it.
 
@@ -26,7 +28,7 @@ export interface FlagHit { id: number; kind: FlagKind; ref: string }
 export const FLAG_SQL = `
 SELECT f.external_record_id AS id, f.flag AS kind, f.ref
   FROM external_record_flag f
-  JOIN external_record e ON e.id = f.external_record_id AND e.status = 'ACCEPTED'`
+  JOIN external_record e ON e.id = f.external_record_id AND e.status = 'ACCEPTED' AND e.verified_at IS NULL`
 
 // When the nightly last built the table, as ISO UTC (computed_at is stored in UTC).
 export const FLAGS_AS_OF_SQL =

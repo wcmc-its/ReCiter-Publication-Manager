@@ -37,7 +37,7 @@ export async function manualQueueHandler(req: NextApiRequest, res: NextApiRespon
 }
 
 // GET ?view=flagged|all&uid=: every ACCEPTED external record, with likely-duplicate flags
-// (/authorships/manual-entries/all). Read-only.
+// (/authorships/manual-entries/all).
 export async function manuallyAddedHandler(req: NextApiRequest, res: NextApiResponse) {
   if (!(await guard(req, res, 'GET'))) return
   const view = req.query.view === 'all' ? 'all' : 'flagged'
@@ -52,7 +52,8 @@ export async function manualVerifyHandler(req: NextApiRequest, res: NextApiRespo
   const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number) : []
   if (!ids.length || ids.some((n: number) => !Number.isInteger(n) || n <= 0)) return send(res, fail(400, 'ids must be record ids'))
   const on = req.body?.verified !== false
-  return run(res, 'verify', async () => ({ status: 200, body: { statusCode: 200, updated: await setVerified(ids, on ? s.actor : null) } }))
+  const verifiedBy = on ? (s.actor?.impersonatedBy || s.actor?.cwid) : null
+  return run(res, 'verify', async () => ({ status: 200, body: { statusCode: 200, updated: await setVerified(ids, on ? s.actor : null), verifiedBy } }))
 }
 
 // POST {id}: possible copies of the record in Crossref / OpenAlex (with a PubMed PMID when the
