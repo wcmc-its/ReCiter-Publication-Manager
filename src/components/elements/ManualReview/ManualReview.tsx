@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react"
+import Link from "next/link"
 import { toast } from "react-toastify"
 import { Button, pm } from "../../ui"
 import { reciterConfig } from "../../../../config/local"
@@ -92,7 +93,8 @@ export default function ManualReview() {
       <h1 style={{ fontSize: 24, margin: "0 0 4px" }}>Manual entries</h1>
       <p style={{ ...muted, margin: "0 0 20px" }}>
         Publications entered by hand that no curator has checked yet. Verify the ones that are fine; if a match is
-        already in the person’s record, keep that one instead.
+        already in the person’s record, keep that one instead.{" "}
+        <Link href="/authorships/manual-entries/all">All manually added publications →</Link>
       </p>
       {error && <p style={{ color: pm.red }}>{error}</p>}
       {!rows && !error && <p style={muted}>Loading…</p>}
