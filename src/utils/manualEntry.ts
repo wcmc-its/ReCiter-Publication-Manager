@@ -22,6 +22,7 @@ export interface ManualForm {
   role: string // '' = the type's default
   pr: string // '' = the type's default, else 'Peer-reviewed' | 'Not peer-reviewed'
   living: string // 'yes' | ''
+  nih: string // 'yes' | '': NIH-funded (Drew Wright: those reach PubMed through PMC)
   updated: string // YYYY-MM
   title: string
   authors: string // one per line or separated by semicolons
@@ -46,7 +47,7 @@ export interface ManualForm {
 }
 
 export const MAN_EMPTY: ManualForm = {
-  type: 'Academic Article', kind: '', audience: '', role: '', pr: '', living: '', updated: '', title: '', authors: '', target: null,
+  type: 'Academic Article', kind: '', audience: '', role: '', pr: '', living: '', nih: '', updated: '', title: '', authors: '', target: null,
   year: '', month: '', journal: '', volume: '', issue: '', pages: '', doi: '', isbn: '', publisher: '', place: '', edition: '',
   eds: '', conf: '', number: '', url: '', version: '', degree: '',
 }
@@ -68,8 +69,11 @@ const KIND_NPRW = ['Op-ed or commentary', 'Magazine or newsletter article', 'Blo
 const KIND_EDU = ['Curriculum', 'Module', 'Teaching case', 'Video or podcast', 'Simulation']
 const AUDIENCES = ['Students', 'Residents', 'Faculty', 'Public']
 
+// NIH-funded journal articles must go to PubMed Central, so they reach PubMed: no hand entry needed.
+const NIH_CHECK: FieldDef = ['nih', '', false, true, '', { check: 'Funded by NIH. NIH-funded articles reach PubMed through PubMed Central: search PubMed before entering one by hand.' }]
+
 const MAN_FIELDS: Record<string, FieldDef[]> = {
-  journal: [['journal', 'Journal', true, true], ['volume', 'Volume'], ['issue', 'Issue'], ['pages', 'Pages or article number'], ['doi', 'DOI']],
+  journal: [['journal', 'Journal', true, true], ['volume', 'Volume'], ['issue', 'Issue'], ['pages', 'Pages or article number'], ['doi', 'DOI'], NIH_CHECK],
   'Conference Abstract': [['journal', 'Journal or abstract book', true, true], ['conf', 'Conference name, place and dates', false, true], ['pages', 'Pages'], ['doi', 'DOI']],
   Preprint: [['journal', 'Server (e.g. medRxiv, arXiv)', true], ['doi', 'DOI', true]],
   Book: [['publisher', 'Publisher', true], ['place', 'Place'], ['edition', 'Edition'], ['isbn', 'ISBN'], ['doi', 'DOI']],
@@ -231,6 +235,7 @@ export function recordBodyOf(f: ManualForm, opts: { detailsFrom?: string | null 
     fields.living = true
     if (f.updated.trim()) fields.updated = f.updated.trim()
   }
+  if (val('nih') === 'yes') fields.nihFunded = true
   if (opts.detailsFrom) fields.detailsFrom = opts.detailsFrom
   return {
     title: f.title.trim(),
@@ -292,6 +297,7 @@ export function formFromRecord(rec: any): ManualForm {
     kind: fields.kind || '',
     audience: fields.audience || '',
     living: fields.living ? 'yes' : '',
+    nih: fields.nihFunded ? 'yes' : '',
     updated: fields.updated || '',
     role: rec?.role && rec.role !== defaultRole(type) ? rec.role : '',
     pr: '',

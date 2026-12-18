@@ -26,7 +26,25 @@ const chip = (tone: "warn" | "info" | "ok"): React.CSSProperties => ({
 const cell: React.CSSProperties = { padding: "12px 10px", borderBottom: `1px solid ${pm.border}`, verticalAlign: "top" }
 const muted: React.CSSProperties = { color: pm.mutedForeground, fontSize: 13 }
 
-type Row = { record: any; personName: string | null; verifiedBy: string | null; verifiedAt: string | null; matches: any[]; lint: { field: string; text: string }[] }
+type Row = { record: any; personName: string | null; verifiedBy: string | null; verifiedAt: string | null; matches: any[]; lint: { field: string; text: string }[]; medline: { status: string; url: string | null } | null }
+
+// Drew Wright's two checks: a MEDLINE journal or NIH funding means the article reaches PubMed by
+// itself (NIH-funded ones through PubMed Central), so it needs no hand entry.
+const MEDLINE_TEXT: Record<string, string> = { indexed: "MEDLINE journal", "not-indexed": "Not in MEDLINE", unknown: "MEDLINE: check" }
+const pubmedRoute = (row: Row) => (
+  <>
+    {row.medline && (
+      <div>
+        <span style={chip(row.medline.status === "indexed" ? "warn" : "info")}
+          title={row.medline.status === "unknown" ? "No single NLM Catalog journal matches this name" : "Current indexing status in the NLM Catalog"}>
+          {row.medline.url ? <a href={row.medline.url} target="_blank" rel="noreferrer" style={{ color: "inherit" }}>{MEDLINE_TEXT[row.medline.status]} ↗</a> : MEDLINE_TEXT[row.medline.status]}
+        </span>
+      </div>
+    )}
+    {row.record.fields?.nihFunded && <span style={chip("warn")} title="NIH-funded articles reach PubMed through PubMed Central">NIH-funded</span>}
+    {!row.medline && !row.record.fields?.nihFunded && <span style={muted}>—</span>}
+  </>
+)
 
 const pmidOf = (m: any): number | null => (/^\d+$/.test(String(m.matchedId ?? m.pmid ?? "")) ? Number(m.matchedId ?? m.pmid) : null)
 
@@ -126,7 +144,7 @@ export default function ManualReview() {
           <table style={{ width: "100%", borderCollapse: "collapse", background: pm.surface }}>
             <thead>
               <tr style={{ textAlign: "left", fontSize: 13, color: pm.mutedForeground }}>
-                <th style={cell}>Person</th><th style={cell}>Publication</th><th style={cell}>Flags</th><th style={cell}></th>
+                <th style={cell}>Person</th><th style={cell}>Publication</th><th style={cell}>MEDLINE / NIH</th><th style={cell}>Flags</th><th style={cell}></th>
               </tr>
             </thead>
             <tbody>
@@ -148,6 +166,7 @@ export default function ManualReview() {
                       </div>
                       {r.doi && <div style={muted}>DOI {r.doi}</div>}
                     </td>
+                    <td style={{ ...cell, width: 140 }}>{pubmedRoute(row)}</td>
                     <td style={{ ...cell, width: 360 }}>
                       {row.lint.map((l, i) => <span key={i} style={chip("warn")}>{l.text}</span>)}
                       {row.matches.map((m, i) => matchLine(row, m, i))}

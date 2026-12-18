@@ -15,6 +15,8 @@ import { checkExternalDup } from './externalDupCheck'
 import { apiRecordOf } from './externalRecordShape'
 import { manualLint } from './manualLint'
 import { isPossibleDuplicate } from './pubTypes'
+import { medlineFor } from './medlineStatus'
+import { manFieldsFor } from '../utils/manualEntry'
 
 // ponytail: per-row recheck on every load (one GoldStandard read per person). Fine at today's
 // volume (a handful of rows); past ~1k unverified rows, move dup + lint into the nightly.
@@ -41,6 +43,15 @@ export async function listManualQueue(all = false) {
   const ctxByUid = new Map<string, any>()
   for (const uid of new Set(rows.map((r: any) => r.uid as string))) ctxByUid.set(uid, await loadDupContext(uid))
 
+  // MEDLINE status for the journal-article types (the ones with the NIH box); one lookup per
+  // journal, in turn, to stay under eutils' unkeyed rate.
+  const isArticle = (r: any) => manFieldsFor({ type: r.pub_type || 'Academic Article' }).some((s) => s.key === 'nih')
+  const medline = new Map<string, any>()
+  for (const r of rows as any[]) {
+    const j = String(r.container_title || '').trim()
+    if (j && isArticle(r) && !medline.has(j)) medline.set(j, await medlineFor(j))
+  }
+
   return head.map((h) => {
     const row: any = byId.get(Number(h.id))
     if (!row) return null
@@ -61,6 +72,7 @@ export async function listManualQueue(all = false) {
       // A PMID match the person has already accepted can be merged into straight away.
       matches: dup.matches.map((m: any) => ({ ...m, accepted: /^\d+$/.test(String(m.matchedId)) && known.has(Number(m.matchedId)) })),
       lint: manualLint(record),
+      medline: medline.get(String(row.container_title || '').trim()) || null,
     }
   }).filter(Boolean)
 }

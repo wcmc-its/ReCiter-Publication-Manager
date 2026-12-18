@@ -21,7 +21,7 @@ const form = (patch = {}) => ({ ...M.MAN_EMPTY, ...patch })
 const keys = (type, extra = {}) => M.manFieldsFor(form({ type, ...extra })).map((s) => s.key)
 
 test('fields by type: journal default, book chapter, edited works, NPRW has no peer review', () => {
-  assert.deepEqual(keys('Academic Article'), ['title', 'authors', 'role', 'year', 'month', 'journal', 'volume', 'issue', 'pages', 'doi', 'pr'])
+  assert.deepEqual(keys('Academic Article'), ['title', 'authors', 'role', 'year', 'month', 'journal', 'volume', 'issue', 'pages', 'doi', 'nih', 'pr'])
   assert.deepEqual(keys('Book Chapter'), ['title', 'authors', 'role', 'year', 'month', 'journal', 'eds', 'publisher', 'place', 'pages', 'isbn', 'doi', 'pr'])
   const edited = M.manFieldsFor(form({ type: 'Edited Book' }))
   assert.equal(edited.find((s) => s.key === 'authors').label, 'Editors')
@@ -194,4 +194,14 @@ test('prefill text: HTML entities and tags decoded', () => {
   assert.equal(M.plainText('Knowledge Discovery &amp; Data <i>Mining</i> &#8211; KDD'), 'Knowledge Discovery & Data Mining – KDD')
   const p = M.formFromCrossref({ title: 'A &amp; B', journalOrVenue: 'Proc &amp; More', authors: [], publicationType: 'proceedings-article', pubDate: '2019' })
   assert.equal(p.form.title, 'A & B'); assert.equal(p.form.journal, 'Proc & More')
+})
+
+test('NIH-funded: a box on journal articles only, saved in fields and read back for Edit', () => {
+  assert.ok(M.manFieldsFor(form()).some((s) => s.key === 'nih'))
+  assert.ok(!M.manFieldsFor(form({ type: 'Book' })).some((s) => s.key === 'nih'))
+  const f = form({ title: 'T', authors: 'Smith J', year: '2025', journal: 'J', nih: 'yes' })
+  assert.equal(M.recordBodyOf(f).fields.nihFunded, true)
+  assert.equal(M.recordBodyOf({ ...f, nih: '' }).fields.nihFunded, undefined)
+  assert.equal(M.recordBodyOf({ ...f, type: 'Book', publisher: 'P' }).fields.nihFunded, undefined)
+  assert.equal(M.formFromRecord({ pubType: 'Academic Article', fields: { nihFunded: true } }).nih, 'yes')
 })
