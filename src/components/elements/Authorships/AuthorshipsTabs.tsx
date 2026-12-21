@@ -40,7 +40,7 @@ import { captureReport, noteHover } from "../../../utils/authorshipsCapture";
 import type { FeedbackTarget, TriggerPlace } from "../../../utils/authorshipsCapture";
 import {
   bylineParts, compareHint, fgLine, formatRowDate, ioBadge, ioBand as ioBandOf, ioScoreText, rankCandidates, roleLine, shareLine,
-  confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, cornellRoles, directoryRole, emptyState, isDeliberateClick, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
+  confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, cornellRoles, directoryRole, emptyState, isDeliberateClick, isHeldRow, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
   deptLabel, venueFitMarker, venuePointsTip, venuePointsTo, QUEUE_MIN_PUB_YEAR,
 } from "../../../utils/authorshipRow";
 
@@ -2438,7 +2438,8 @@ const AuthorshipsTabs = () => {
         // already-rejected guard, and "Force add anyway" would answer it by creating the very
         // duplicate ExternalArticle the curator just said not to create. That 409 belongs in the
         // plain error toast, where its message ("already rejected this article") is the right advice.
-        const externalDup = e?.status === 409 && isExternalSource(row)
+        // So is a row somebody already decided (#941): forcing it is refused too.
+        const externalDup = e?.status === 409 && e?.code !== "ALREADY_RESOLVED" && isExternalSource(row)
           && (action === "accept" || action === "assign") && !extra?.samePmid;
         // Both 422s are the same shape — "allowed, but say you meant it" — and each names the
         // confirmation flag it wants back. The consequences are opposite, so the prompts they
@@ -2513,10 +2514,12 @@ const AuthorshipsTabs = () => {
         // failure: refresh to restore the optimistically-removed rows (silently -- see below),
         // with the failures broken down by cause so the same rows don't fail opaquely forever.
         if (failures.length) {
-          const dups = failures.filter((f) => (f.reason as any)?.status === 409).length;
+          const decided = failures.filter((f) => (f.reason as any)?.code === "ALREADY_RESOLVED").length;
+          const dups = failures.filter((f) => (f.reason as any)?.status === 409).length - decided;
           const noId = failures.filter((f) => (f.reason as any)?.status === 422).length;
-          const other = failures.length - dups - noId;
+          const other = failures.length - decided - dups - noId;
           const parts: string[] = [];
+          if (decided) parts.push(`${decided} already accepted or assigned`);
           if (dups) parts.push(`${dups} possible duplicate${dups > 1 ? "s" : ""} — moved to Possible duplicates`);
           if (noId) parts.push(`${noId} with no ReCiter identity`);
           if (other) parts.push(`${other} failed`);
@@ -4190,7 +4193,7 @@ const AuthorshipsTabs = () => {
             {expanded === menu.row.id ? "Hide evidence" : "Show evidence"}<MenuKey k="E" />
           </MenuItem>
         )}
-        {menu && statusView === "open" && (
+        {menu && statusView === "open" && !isHeldRow(menu.row) && (
           <MenuItem onClick={() => {
             const { id, wcm_author } = menu.row;
             setMenu(null);
@@ -5311,8 +5314,9 @@ const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
           single-candidate row is precisely where the producer was CONFIDENTLY wrong, so it's the
           case where the curator most often knows a name the row can't offer. Opening a row runs
           the directory lookup on the byline name straight away (UI refresh 4c: every expand);
-          the box itself starts empty, as in the prototype. */}
-      {(
+          the box itself starts empty, as in the prototype. Not on a row somebody already holds:
+          the server refuses it until it is reopened (#941). */}
+      {!isHeldRow(r) && (
         <AssignOther rowId={r.id} acting={acting} onAction={onAction} authorName={r.wcm_author} oneClick={statusView === "open"}
           affiliation={r.author_affiliation} paperDate={r.entrez_date} prefill={assignPrefill} autoSearch={!assignPrefill}
           // One note for the box and the radios. `listed` is candidates-minus-one, `typed` is all

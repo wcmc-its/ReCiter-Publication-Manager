@@ -278,6 +278,12 @@ export const shortcutsLine = (openQueue: boolean, canSelect = openQueue): string
   ? ["J/K move", "Y accept", "N reject", "S snooze", "X select", "U undo", "? all shortcuts"]
   : ["J/K move", ...(canSelect ? ["X select"] : []), "U undo", "? all shortcuts"]);
 
+// A row whose paper has already been written to somebody's record (accepted or assigned). Accept
+// and assign are refused on it until it is reopened (#941): only reopen takes the first write back.
+// Dismissed, rejected and snoozed rows are not in this state; nobody holds the paper through them.
+export const isHeldRow = (row: { status?: string | null }): boolean =>
+  row.status === "accepted" || row.status === "assigned";
+
 // The muted note above a parked row's Reopen: "Snoozed until 2027 Jan 28" / "Dismissed".
 export const parkedNote = (statusView: string, snoozeUntil?: string | null): string =>
   statusView === "dismissed" ? "Dismissed"
