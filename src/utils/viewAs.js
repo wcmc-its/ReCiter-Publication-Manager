@@ -40,6 +40,20 @@ export function scopeFieldsFromDbUser(dbUser) {
   return { scopeData, proxyPersonIds }
 }
 
+const SCOPE_COLUMNS = new Set(['scope_person_types', 'scope_org_units', 'scope_institutions', 'proxy_person_ids'])
+
+// Deep copy without the admin_users scope/proxy columns. The session is a cookie, and the jwt()
+// callback already keeps one copy of them in scopeData/proxyPersonIds. Recursive because direct
+// login nests the row again under user.databaseUser.databaseUser.
+export function stripScopeColumns(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o) || o instanceof Date) return o
+  const out = {}
+  for (const [k, v] of Object.entries(o)) {
+    if (!SCOPE_COLUMNS.has(k)) out[k] = stripScopeColumns(v)
+  }
+  return out
+}
+
 export function viewAsActive(token, now = nowSeconds()) {
   const startedAt = token?.viewAs?.startedAt
   return !!token?.viewAs && Number.isFinite(startedAt) && startedAt + VIEW_AS_TTL_SECONDS > now
