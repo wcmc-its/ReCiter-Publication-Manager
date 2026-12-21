@@ -79,12 +79,12 @@ test('precisionWhere: venuefit is one candidate, an initial-only match and bylin
         + "CHAR_LENGTH(REPLACE(SUBSTRING_INDEX(`wcm_author`, ' ', 1), '.', '')) = 1)")
 })
 
-// `= true` is 1 only: a person only the ORCID put on the list carries 2 and stays out.
-test('precisionWhere: orcid is every row whose name-matched top pick the byline ORCID confirms', () => {
+// 1 = the name matched too, 2 = only the ORCID put the person on the list. Both show the pill.
+test('precisionWhere: orcid is every row whose top pick the byline ORCID confirms', () => {
     // ...and never a `suggested` row: those are the Confirmed iD lane's, one at a time, and this
     // lane lets a Scholars-confirmed row be selected in bulk.
     assert.equal(whereSql(precisionWhere('orcid')),
-        "(`top_orcid_match` = true AND (`classification` IS NULL OR `classification` != 'suggested'))")
+        "(`top_orcid_match` IN (1, 2) AND (`classification` IS NULL OR `classification` != 'suggested'))")
     assert.equal(whereSql(notSuggested()), "(`classification` IS NULL OR `classification` != 'suggested')")
     for (const p of ['ORCID', 'orcid_match', "orcid' OR 1=1", ['orcid'], { orcid: true }]) {
         assert.equal(precisionWhere(p), null)
@@ -96,12 +96,12 @@ test('orcidLaneBulkWhere: Ithaca by campus or, without one, by person type, unle
     const j = '`AuthorshipReview`.`candidate_cwids_json`'
     const top = (k) => `JSON_UNQUOTE(JSON_EXTRACT(IF(CASE WHEN JSON_VALID(${j}) THEN JSON_TYPE(${j}) = 'ARRAY' END, ${j}, NULL), '$[0].${k}'))`
     assert.equal(whereSql(orcidLaneBulkWhere()),
-        "((COALESCE(NULLIF(" + top('campus') + ", 'null') = 'cornell-ithaca', `AuthorshipReview`.`top_person_type` LIKE 'Cornell%', 0)"
+        "(COALESCE(`AuthorshipReview`.`top_orcid_match`, 0) <> 2 AND ((COALESCE(NULLIF(" + top('campus') + ", 'null') = 'cornell-ithaca', `AuthorshipReview`.`top_person_type` LIKE 'Cornell%', 0)"
         + " AND COALESCE(" + top('orcid_source') + ", '') <> 'inferred')"
-        + " OR COALESCE(" + top('orcid_source') + " = 'scholars', 0))")
+        + " OR COALESCE(" + top('orcid_source') + " = 'scholars', 0)))")
     // ANDs onto the lane's own predicate as one parenthesised term
     assert.match(whereSql({ [Op.and]: [precisionWhere('orcid'), { single_candidate: true }, orcidLaneBulkWhere()] }),
-        /^\(\(`top_orcid_match` = true AND \(`classification` IS NULL OR `classification` != 'suggested'\)\) AND `single_candidate` = true AND \(\(COALESCE\(.+\)\)$/)
+        /^\(\(`top_orcid_match` IN \(1, 2\) AND \(`classification` IS NULL OR `classification` != 'suggested'\)\) AND `single_candidate` = true AND \(COALESCE\(`AuthorshipReview`\.`top_orcid_match`, 0\) <> 2 AND \(\(COALESCE\(.+\)\)\)$/)
 })
 
 const sortKeys = (sort) => SORTS[sort].map(([k, dir]) => (typeof k === 'string' ? `${k} ${dir}` : `<expr> ${dir}`))

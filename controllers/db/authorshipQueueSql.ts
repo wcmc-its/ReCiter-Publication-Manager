@@ -67,17 +67,18 @@ export function precisionWhere(precision: unknown): any {
       ],
     };
   } else if (precision === "orcid") {
-    // "ORCID match": every row whose top pick is name-matched AND is the person the byline
-    // ORCID is on file for (ReCiterDB v3.15). top_orcid_match is 1 for that case and 2 when
-    // only the ORCID put the person on the list; `= true` matches 1 alone, so the 2 rows stay
-    // out and are reviewed one at a time. NULL when there is no ORCID or it maps to nobody.
+    // "ORCID match": every row whose top pick is the person the byline ORCID is on file for
+    // (ReCiterDB v3.15), so the count agrees with the "ORCID match" pill. top_orcid_match is 1
+    // when the name matched too and 2 when only the ORCID put the person on the list (everyone
+    // outside the directory). The 2 rows are listed and counted but never bulk-selected
+    // (orcidLaneBulkWhere). NULL when there is no ORCID or it maps to nobody.
     // Not restricted to single-candidate rows: on 2026-11-17 the single + full-name rows were
     // already accepted, and the 853 confirmed open rows were multi-candidate or initials-only.
     // "Select all N matching" still returns single-candidate rows only (authorshipSelectable).
     // `suggested` rows carry top_orcid_match = 1 too, but they are the Confirmed iD lane's
     // (ReCiterDB aar_emit_confirmed_orcid.py) and are reviewed one at a time; this lane allows
     // bulk selection of Scholars-confirmed rows, so they stay out of it.
-    return { [Op.and]: [{ top_orcid_match: true }, notSuggested()] };
+    return { [Op.and]: [{ top_orcid_match: { [Op.in]: [1, 2] } }, notSuggested()] };
   }
   return null;
 }
@@ -102,7 +103,8 @@ export function notSuggested(): any {
 }
 
 // "Select all N matching" inside the ORCID match lane: the SQL copy of orcidLaneBulkOk
-// (src/utils/authorshipRow.ts), which has the rule and the reason. A Cornell Ithaca top pick
+// (src/utils/authorshipRow.ts), which has the rule and the reason. Never a row only the ORCID
+// matched (top_orcid_match 2). Otherwise a Cornell Ithaca top pick
 // whose iD is not only inferred, or a top pick whose iD is confirmed in Scholars. candidate_cwids_json is longtext, not a JSON
 // column, so it is read only when it is valid JSON and an array ($[0] on a bare object would
 // read the object itself): NULL or malformed text yields NULL for both keys, which leaves an
@@ -114,7 +116,7 @@ export function orcidLaneBulkWhere(): any {
   const top = (key: string) => "JSON_UNQUOTE(JSON_EXTRACT(IF(CASE WHEN JSON_VALID(" + json + ") THEN JSON_TYPE(" + json + ") = 'ARRAY' END, "
     + json + ", NULL), '$[0]." + key + "'))";
   return literal(
-    "((COALESCE(NULLIF(" + top("campus") + ", 'null') = 'cornell-ithaca', `AuthorshipReview`.`top_person_type` LIKE 'Cornell%', 0)"
+    "(COALESCE(`AuthorshipReview`.`top_orcid_match`, 0) <> 2 AND ((COALESCE(NULLIF(" + top("campus") + ", 'null') = 'cornell-ithaca', `AuthorshipReview`.`top_person_type` LIKE 'Cornell%', 0)"
     + " AND COALESCE(" + top("orcid_source") + ", '') <> 'inferred')"
-    + " OR COALESCE(" + top("orcid_source") + " = 'scholars', 0))");
+    + " OR COALESCE(" + top("orcid_source") + " = 'scholars', 0)))");
 }

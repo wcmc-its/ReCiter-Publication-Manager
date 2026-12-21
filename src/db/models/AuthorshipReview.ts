@@ -37,10 +37,11 @@ export interface AuthorshipReviewAttributes {
   // Cornell Ithaca people.
   top_venue_fit?: number;
   // ReCiterDB v3.15: the ORCID of this row's byline author, bare form (0000-0000-0000-0000), and
-  // whether top_cwid is the person that ORCID maps to. top_orcid_match is NULL when the byline
+  // whether top_cwid is the person that ORCID maps to: 1 = and the name matched, 2 = only the
+  // ORCID put them on the list. top_orcid_match is NULL when the byline
   // has no ORCID or the ORCID maps to nobody on the roster.
   byline_orcid?: string;
-  top_orcid_match?: boolean;
+  top_orcid_match?: number;
   n_candidates?: number;
   single_candidate?: boolean;
   candidate_cwids_json?: string;
@@ -103,7 +104,7 @@ export class AuthorshipReview extends Model<AuthorshipReviewAttributes, Authorsh
   top_affil_match?: boolean;
   top_venue_fit?: number;
   byline_orcid?: string;
-  top_orcid_match?: boolean;
+  top_orcid_match?: number;
   n_candidates?: number;
   single_candidate?: boolean;
   candidate_cwids_json?: string;
@@ -156,7 +157,7 @@ export class AuthorshipReview extends Model<AuthorshipReviewAttributes, Authorsh
       top_affil_match: { type: DataTypes.BOOLEAN, allowNull: true },
       top_venue_fit: { type: DataTypes.FLOAT, allowNull: true },
       byline_orcid: { type: DataTypes.CHAR(19), allowNull: true },
-      top_orcid_match: { type: DataTypes.BOOLEAN, allowNull: true },
+      top_orcid_match: { type: DataTypes.TINYINT, allowNull: true },
       n_candidates: { type: DataTypes.INTEGER, allowNull: true },
       single_candidate: { type: DataTypes.BOOLEAN, allowNull: true },
       candidate_cwids_json: { type: DataTypes.TEXT({ length: 'long' }), allowNull: true },
