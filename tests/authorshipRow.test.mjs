@@ -76,6 +76,13 @@ test('orcidLaneBulkOk: a WCM top pick is bulk-selectable only with a Scholars-co
     assert.equal(orcidLaneBulkOk(orcidRow('Cornell Ithaca', { ...wcm, campus: 'wcm' })), false)
 })
 
+test('orcidLaneBulkOk: a row only the ORCID matched (top_orcid_match 2) is never bulk-selectable', () => {
+    for (const row of [orcidRow('Faculty', { cwid: 'a', orcid_source: 'scholars' }), orcidRow('Cornell faculty', { cwid: 'a', campus: 'cornell-ithaca' })]) {
+        assert.equal(orcidLaneBulkOk({ ...row, top_orcid_match: 1 }), true)
+        assert.equal(orcidLaneBulkOk({ ...row, top_orcid_match: 2 }), false)
+    }
+})
+
 test('orcidLaneBulkOk: a Cornell Ithaca top pick is selectable unless its iD is only inferred', () => {
     const ith = { cwid: 'aa123', person_type: 'Cornell faculty', orcid_match: true }
     for (const src of [{ orcid_source: 'inferred' }]) {

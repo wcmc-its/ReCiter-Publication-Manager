@@ -124,7 +124,7 @@ export const venuePointsTip = (p: { top: VenueFitCandidate; second: VenueFitCand
   return `${part(p.top)}; the next best candidate, ${part(p.second)}.`;
 };
 
-// The tooltip on a row's "ORCID match" pill (authorship_review.top_orcid_match = 1): the byline
+// The tooltip on a row's "ORCID match" pill (authorship_review.top_orcid_match 1 or 2): the byline
 // author's ORCID is on file for the proposed person. Names the ORCID when the row carries it.
 // `source` is the candidate's orcid_source (ReCiterDB #283): where that iD on file comes from.
 // Rows ranked before it existed carry none, and the tooltip reads as it always did.
@@ -184,10 +184,12 @@ export const topOrcidSource = (json?: string | null): string | undefined => {
 // Ithaca = the top candidate's campus is "cornell-ithaca", the only value the producer writes
 // (ReCiterDB identity_index.py CAMPUS_ITHACA; a WCM candidate carries no campus key). Candidates
 // written before `campus` existed have none and are Ithaca when top_person_type starts with
-// "Cornell". This narrows the lane's
+// "Cornell". A row only the ORCID matched, not the name (top_orcid_match 2), is reviewed one at a
+// time whatever the iD's source. This narrows the lane's
 // bulk paths only, never a single-row action and never another lane. The server's copy of the
 // same rule is orcidLaneBulkWhere (controllers/db/authorshipQueueSql.ts).
-export const orcidLaneBulkOk = (row: { top_person_type?: string | null; candidate_cwids_json?: string | null }): boolean => {
+export const orcidLaneBulkOk = (row: { top_person_type?: string | null; candidate_cwids_json?: string | null; top_orcid_match?: number | null }): boolean => {
+  if (row.top_orcid_match === 2) return false;
   const top = topCandidate(row.candidate_cwids_json);
   const ithaca = top?.campus != null ? top.campus === "cornell-ithaca" : (row.top_person_type || "").startsWith("Cornell");
   return (ithaca && top?.orcid_source !== "inferred") || top?.orcid_source === "scholars";

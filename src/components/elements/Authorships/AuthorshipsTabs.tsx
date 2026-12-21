@@ -89,7 +89,7 @@ interface AuthorshipRow {
   top_venue_fit?: number | null;
   // The byline author's ORCID and whether it maps to the proposed person (ReCiterDB v3.15).
   byline_orcid?: string | null;
-  top_orcid_match?: boolean | null;
+  top_orcid_match?: number | null;   // 1 = name matched too, 2 = found by the ORCID alone
   n_candidates?: number;
   single_candidate?: boolean;
   candidate_cwids_json?: string;
@@ -292,7 +292,7 @@ interface Summary {
   total: number; single_candidate: number; classes: Record<string, number>;
   fullname?: number;                                 // single-candidate AND full given-name match
   venuefit?: number;                                 // single-candidate, initials-only byline, venue fits the department
-  orcid?: number;                                    // byline ORCID is on file for the name-matched top pick
+  orcid?: number;                                    // byline ORCID is on file for the top pick
   duplicates?: number;                               // accepts parked by a dup-check 409
   // Identity conflicts (#986/#990): open rows whose exact byline slot — same PMID AND same
   // author position — is already ACCEPTED by a different WCM identity (one that exists in the
@@ -744,7 +744,7 @@ const MATCH_CLASS_OPTIONS: MatchClassOption[] = [
   {
     label: LANE_LABEL.orcid, lane: "orcid", classification: "all",
     sub: "The byline ORCID belongs to the proposed identity",
-    hint: "The byline author's ORCID is on file for the proposed identity, who also matches the name. Rows where the ORCID points to someone who did not match the name are left out. Select all picks the single-candidate rows; rows with several candidates are assigned one at a time. In this lane a WCM row can be selected in bulk only when the iD is confirmed in Scholars; other WCM rows are reviewed one at a time.",
+    hint: "The byline author's ORCID is on file for the proposed identity. Rows where only the ORCID found the person, not the name, are included but reviewed one at a time. Select all picks the single-candidate rows; rows with several candidates are assigned one at a time. In this lane a WCM row can be selected in bulk only when the iD is confirmed in Scholars; other WCM rows are reviewed one at a time.",
     count: (s) => s?.orcid,
   },
   {
