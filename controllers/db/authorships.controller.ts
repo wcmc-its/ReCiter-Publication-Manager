@@ -20,6 +20,7 @@ import { authorKey } from "../../src/lib/bulkAssign";
 import { dropMiddleInitials, pickOrcidHolder } from "../../src/utils/authorshipRow";
 import { externalSourceLabel, isExternalSource, openalexWorkId } from "../../src/lib/externalSource";
 import { storedConflictJson } from "../../src/lib/acceptConflictMatches";
+import { findMorePeople, heldJsonById, heldPeople, moreMatches } from "../../src/lib/morePeople";
 import {
   lookupDirectoryPerson, searchDirectoryPeople, directoryIdentityPayload, directoryConfigured, cornellFallback,
   affiliationDeptMatch, bylineCampuses,
@@ -986,6 +987,9 @@ async function orcidHolder(rowId: number): Promise<{ id: string; source: string;
   return pick && { ...pick, orcid: forms[0], candidates };
 }
 
+const selectRows = (sql: string, replacements: Record<string, unknown>): Promise<any[]> =>
+  sequelize.query(sql, { replacements, type: QueryTypes.SELECT });
+
 // POST /api/db/authorships/lookup — read-only cwid lookup behind the bulk-assign confirm
 // dialog (B-8). This is the upgrade path this file's own case "assign" comment named ahead of
 // time ("add GET /api/db/authorships/lookup?cwid= over the same identityLabel()"): a curator
@@ -1001,6 +1005,19 @@ async function orcidHolder(rowId: number): Promise<{ id: string; source: string;
 // different Identity record than the write path would.
 export const authorshipLookupCwid = async (req: NextApiRequest, res: NextApiResponse) => {
   try {
+    // "Find more people" on a row: who else its byline could be, from names on accepted papers,
+    // nicknames and the people the matcher held back. Same answer shape as the name search below.
+    if (String(req.body?.findMore || "") === "1") {
+      const id = Number(req.body?.id);
+      if (!Number.isInteger(id) || id <= 0) return res.status(400).send("id is required");
+      const row: any = await models.AuthorshipReview.findByPk(id, {
+        attributes: ["id", "wcm_author", "top_cwid", "candidate_cwids_json"], raw: true });
+      if (!row) return res.status(404).send("Authorship not found");
+      const onCard = candidateCwidsFromRow(row);
+      const people = await findMorePeople(row, onCard, selectRows);
+      const [known, retired] = await Promise.all([reciterIdentitySet(people.map((p) => p.id)), retiredCwidIndex()]);
+      return res.send({ matches: moreMatches(people, onCard, known, retired) });
+    }
     // Free-text NAME search, the "long shot" half. A separate field from `cwid` on purpose:
     // this one only ever drives a READ against a directory, so it can accept the spaces a name
     // needs. The /^[A-Za-z0-9]{1,32}$/ on `cwid` below is load-bearing — it is what puts the
@@ -1356,7 +1373,7 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
     // join scoped to this page's (pmid, author_position) pairs (scopus rows and rows with no
     // author_position are dropped before building the pair list — see acceptedBySlot's own
     // comment for why the exclusion of each row's own top_cwid happens after, not here).
-    const [rejectedByCwid, idm, acceptedByMap, pmidSibRows, externalSibRows, knownIdentities, retiredCwids, likeSib] = await Promise.all([
+    const [rejectedByCwid, idm, acceptedByMap, pmidSibRows, externalSibRows, knownIdentities, retiredCwids, likeSib, heldJson] = await Promise.all([
       getRejectedPmidsByCwid([...rejectionCwids]),
       identityDeptDivision([...pageCwids]),
       acceptedBySlot(
@@ -1365,6 +1382,11 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
           .map((r: any) => ({ pmid: Number(r.pmid), author_position: Number(r.author_position) })),
       ),
       pmidSibP, externalSibP, knownIdentitiesP, retiredCwidsP, likeSibP,
+      // Only words a button, so a failure must not cost the page.
+      heldJsonById(selectRows, rows.map((r: any) => Number(r.id))).catch((e) => {
+        console.warn("[authorships] held candidates:", e?.message);
+        return {} as Record<string, string | null>;
+      }),
     ]);
     const pmidSib: Record<string, number> = Object.fromEntries(pmidSibRows.map((s) => [String(s.pmid), Number(s.n)]));
     const externalSib: Record<string, number> = Object.fromEntries(externalSibRows.map((s) => [String(s.external_id), Number(s.n)]));
@@ -1469,6 +1491,9 @@ export const listAuthorships = async (req: NextApiRequest, res: NextApiResponse)
         top_division: (r.top_cwid && idm[String(r.top_cwid)]?.division) || null,
         like_count,
         accepted_by,
+        // How many people the matcher held back, for the "Show N possible people" button. The
+        // people themselves come from the lookup, never on the row next to its candidates.
+        held_count: heldPeople(heldJson[String(r.id)], candidateCwidsFromRow(r)).length,
       };
     });
 
