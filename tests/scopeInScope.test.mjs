@@ -81,3 +81,18 @@ test('rowInScopeCanCurate: in scope, proxy or own row', () => {
     assert.equal(rowInScopeCanCurate(0, true, false), true)
     assert.equal(rowInScopeCanCurate(0, false, true), true)
 })
+
+// "Only people I can curate": scope OR proxies (est4003's proxies vanished when the box was checked).
+import { scopeFilterSql } from '../src/utils/scopeResolver.ts'
+const q = (v) => `'${v}'`
+test('scopeFilterSql ORs the scope with the proxy list', () => {
+  const sql = scopeFilterSql('Person', { scopePersonTypes: ['student-md-phd-tri-i'], scopeOrgUnits: [], scopeInstitutions: [], proxyPersonIds: ['gar2003'] }, q)
+  assert.match(sql, /^\(\(CASE WHEN EXISTS .*'student-md-phd-tri-i'.* THEN 1 ELSE 0 END\) = 1 OR `Person`.`personIdentifier` IN \('gar2003'\)\)$/)
+  assert.ok(!sql.includes('0 = 1'), 'empty scope lists must not restrict')
+})
+test('scopeFilterSql with only proxies, only scope, or neither', () => {
+  assert.equal(scopeFilterSql('Person', { proxyPersonIds: ['a1', 'b2'] }, q), "(`Person`.`personIdentifier` IN ('a1', 'b2'))")
+  assert.ok(!scopeFilterSql('Person', { scopeOrgUnits: ['X'], proxyPersonIds: [] }, q).includes('IN (\'a'))
+  assert.equal(scopeFilterSql('Person', { personTypes: ['x'] }, q), null)
+  assert.equal(scopeFilterSql('Person', null, q), null)
+})

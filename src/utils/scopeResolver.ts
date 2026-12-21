@@ -136,6 +136,23 @@ export function inScopeSql(alias: string, scope: ScopeData | null, quote: (v: st
 }
 
 /**
+ * WHERE clause for Find People's "Only people I can curate" box: in the scope the request carries
+ * (scopePersonTypes/scopeOrgUnits/scopeInstitutions, empty = not restricted) OR one of the
+ * request's proxyPersonIds, as canCurate allows. null when the request carries neither.
+ */
+export function scopeFilterSql(alias: string, filters: any, quote: (v: string) => string): string | null {
+  const f = filters || {};
+  const nonEmpty = (v: any) => (Array.isArray(v) && v.length > 0 ? v.map(String) : undefined);
+  const scope = { personTypes: nonEmpty(f.scopePersonTypes), orgUnits: nonEmpty(f.scopeOrgUnits), institutions: nonEmpty(f.scopeInstitutions) };
+  const parts: string[] = [];
+  const inScope = inScopeSql(alias, scope, quote);
+  if (inScope) parts.push(`${inScope} = 1`);
+  const proxies = nonEmpty(f.proxyPersonIds);
+  if (proxies) parts.push(`\`${alias}\`.\`personIdentifier\` IN (${proxies.map(quote).join(', ')})`);
+  return parts.length ? `(${parts.join(' OR ')})` : null;
+}
+
+/**
  * Find People row: may a scoped curator curate this person? `inScope` is the server's flag
  * (1/0, or "1"/"0" from MySQL). Proxy and own-row access hold regardless of scope, as in canCurate.
  */
