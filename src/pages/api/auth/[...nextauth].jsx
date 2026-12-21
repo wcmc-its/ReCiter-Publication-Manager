@@ -6,7 +6,7 @@ import {findOrcreateAdminUser,findOrProvisionPartnerUser,persistUserLogin,grantD
 import { decrypt } from "../saml/crypto";
 import { reciterConfig } from "../../../../config/local";
 import { getCapabilities } from "../../../utils/constants";
-import { parseJsonColumn, viewAsActive, effectiveToken, viewAsSummary, nowSeconds } from "../../../utils/viewAs";
+import { parseJsonColumn, stripScopeColumns, viewAsActive, effectiveToken, viewAsSummary, nowSeconds } from "../../../utils/viewAs";
 import { resolveViewAsTarget } from "../../../utils/viewAsServer";
 import { canonicalCwid } from "../../../utils/canonicalCwid";
 
@@ -197,6 +197,13 @@ export const authOptions = {
           institutions: parseJsonColumn(dbUser.scope_institutions),
         });
         token.proxyPersonIds = JSON.stringify(parseJsonColumn(dbUser.proxy_person_ids) || []);
+        // The session is a cookie: keep ONE copy of these columns (scopeData/proxyPersonIds above).
+        // The row also rode along in token.user, token.user.databaseUser and token.databaseUser,
+        // so a 111-cwid proxy grant (est4003) made an 8.6 KB cookie and the proxy in front
+        // answered "400 Request Header Or Cookie Too Large".
+        // ponytail: one copy still grows with the list; past ~500 proxies, read it server-side instead.
+        token.databaseUser = user.databaseUser ? stripScopeColumns(dbUser) : null;
+        token.user = stripScopeColumns(user);
 
         // SAML logins return the admin_users row (nameFirst/nameLast), not firstName/lastName,
         // so fall back to the row already in hand -- no extra query. CWID last.
