@@ -129,14 +129,12 @@ check("an ordinary row NOT known to ReCiter is still excluded (pre-existing, unc
 // ---------------------------------------------------------------------------------------
 console.log("\n4. rendering — the card itself:");
 
-// Row actions: the table row always draws ✓ and ✕, disabled whenever acceptBlock / rejectBlock
-// names a reason. A no-suggestion row must get a reason for both, so neither can fire.
-const acceptBlockSrc = tabsSrc.slice(tabsSrc.indexOf("const acceptBlock: string | null ="), tabsSrc.indexOf("const rejectBlock ="));
+// Row actions: the table row always draws ✓ and ✕; ✓ is disabled whenever acceptBlock
+// names a reason. On a no-suggestion row ✓ is disabled and ✕ dismisses (rejectAction).
+const acceptBlockSrc = tabsSrc.slice(tabsSrc.indexOf("const acceptBlock: string | null ="), tabsSrc.indexOf("const rejectTitle ="));
 check("acceptBlock has a no-suggestion reason", /: noSuggestion \? "No candidate to accept"/.test(acceptBlockSrc), true);
-const rejectBlockLine = line(tabsSrc, "const rejectBlock =", "rejectBlock");
-check("rejectBlock is set for a no-suggestion row", rejectBlockLine.includes("noSuggestion ?"), true);
 check("✓ is disabled by acceptBlock", tabsSrc.includes("disabled={acting || !!acceptBlock}"), true);
-check("✕ is disabled by rejectBlock", tabsSrc.includes("disabled={acting || !!rejectBlock}"), true);
+check("✕ sends rejectAction, which dismisses a no-suggestion row", tabsSrc.includes("onAction(rejectAction(r))"), true);
 
 // IO badge: a row with no top_cwid shows "—", never the score the producer left behind
 // (top_io_score is not part of ReCiterDB#177's null sweep).

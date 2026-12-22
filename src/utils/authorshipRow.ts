@@ -462,3 +462,13 @@ export function dropMiddleInitials(name: string): string | null {
   const mid = t.slice(1, -1).filter((w) => !/^([A-Za-z]\.){1,2}$|^[A-Za-z]$/.test(w)); // T, T., T.J. (not "Li")
   return mid.length === t.length - 2 ? null : [t[0], ...mid, t[t.length - 1]].join(" ");
 }
+
+// ---- rows without a suggestion ---------------------------------------------------------------
+
+// What ✕, N and bulk Reject send. Reject records "not mine" for the proposed person, and the
+// server refuses it (409) on a row that proposes nobody, so there the row is dismissed instead.
+export const rejectAction = (r: { top_cwid?: string | null }): "reject" | "dismiss" => (r.top_cwid ? "reject" : "dismiss");
+
+// The button that lists people the matcher did not suggest; `held` = how many it held back.
+export const findMoreLabel = (held?: number | null): string =>
+  held ? `Show ${held} possible ${held === 1 ? "person" : "people"}` : "Find more people";

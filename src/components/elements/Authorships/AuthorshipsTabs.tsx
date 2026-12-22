@@ -40,7 +40,7 @@ import { captureReport, noteHover } from "../../../utils/authorshipsCapture";
 import type { FeedbackTarget, TriggerPlace } from "../../../utils/authorshipsCapture";
 import {
   bylineParts, compareHint, fgLine, formatRowDate, ioBadge, ioBand as ioBandOf, ioScoreText, rankCandidates, roleLine, shareLine,
-  confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, cornellRoles, directoryRole, emptyState, isDeliberateClick, isHeldRow, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
+  confidenceLevel, confidenceTip, conflictIdentities, conflictKeep, cornellRoles, directoryRole, emptyState, findMoreLabel, isDeliberateClick, isHeldRow, netidAfterPaper, orcidLaneBulkOk, orcidMatchTip, parkedNote, rejectAction, shortcutsLine, sourceBadgeText, splitAffiliation, topOrcidSource, venueFitBand,
   deptLabel, venueFitMarker, venuePointsTip, venuePointsTo, QUEUE_MIN_PUB_YEAR,
 } from "../../../utils/authorshipRow";
 
@@ -93,6 +93,7 @@ interface AuthorshipRow {
   n_candidates?: number;
   single_candidate?: boolean;
   candidate_cwids_json?: string;
+  held_count?: number;   // people the matcher held back; the lookup lists them (findMore)
   pmid_sibling_count?: number;
   // false → top_cwid has no row in ReCiter's DynamoDB Identity table, so there is nothing to
   // add the article to; Accept is impossible. Absence means "never synced or since removed" —
@@ -2553,7 +2554,7 @@ const AuthorshipsTabs = () => {
       const results: PromiseSettledResult<boolean>[] = [];
       for (let i = 0; i < batch.length; i += BULK_CHUNK) {
         const chunk = batch.slice(i, i + BULK_CHUNK);
-        results.push(...await Promise.allSettled(chunk.map((row) => doActionAsync(row, "reject"))));
+        results.push(...await Promise.allSettled(chunk.map((row) => doActionAsync(row, rejectAction(row)))));
         if (batch.length > BULK_CHUNK) setBulkProgress({ done: results.length, total: batch.length });
       }
       return results;
@@ -2563,7 +2564,7 @@ const AuthorshipsTabs = () => {
         noteBulk("reject", results);
         const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
         const ok = batch.filter((_, i) => results[i].status === "fulfilled");
-        if (ok.length > 0) setUndo({ rows: ok, label: actionToast("reject", ok) });
+        if (ok.length > 0) setUndo({ rows: ok, label: actionToast(ok.every((r) => rejectAction(r) === "dismiss") ? "dismiss" : "reject", ok) });
         if (failures.length) {
           const { noProposal, writeFailed, other } = bucketRejectFailures(
             failures.map((f) => (f.reason as any) || {}));
@@ -2889,11 +2890,16 @@ const AuthorshipsTabs = () => {
   // producer didn't offer", and the name on the card is the search term nine times in ten.
   // Keyed by row so only the row that asked is seeded — plain card expansion stays blank
   // (no directory lookup fired for every card the curator opens).
-  const [assignPrefill, setAssignPrefill] = useState<{ id: number; name: string } | null>(null);
+  // `more` (a click count, so a second click asks again) runs "Find more people" instead of a name.
+  const [assignPrefill, setAssignPrefill] = useState<{ id: number; name?: string; more?: number } | null>(null);
   const focusAssignOther = useCallback((id: number, name?: string) => {
     setExpanded(id);
     setAssignPrefill(name ? { id, name } : null);
     setTimeout(() => document.getElementById(`otherCwid-${id}`)?.focus(), 0);
+  }, []);
+  const findMorePeople = useCallback((id: number) => {
+    setExpanded(id);
+    setAssignPrefill((p) => ({ id, more: (p?.more ?? 0) + 1 }));
   }, []);
 
   // T5: "Show N others like this" — sets the STRUCTURED likeAuthor filter (variant-tolerant
@@ -3136,7 +3142,7 @@ const AuthorshipsTabs = () => {
         }
         e.preventDefault();
       }
-      else if (cmd === "reject") { if (statusView === "open") doAction?.(row, "reject"); e.preventDefault(); }
+      else if (cmd === "reject") { if (statusView === "open") doAction?.(row, rejectAction(row)); e.preventDefault(); }
       else if (cmd === "snooze") { if (statusView === "open") doAction?.(row, "snooze"); e.preventDefault(); }
       else if (cmd === "select") { toggleSelect?.(row); e.preventDefault(); }
       else if (cmd === "open") {
@@ -3866,6 +3872,8 @@ const AuthorshipsTabs = () => {
             isFocused={focusedId === r.id}
             acting={actingId === r.id}
             assignPrefill={assignPrefill?.id === r.id ? assignPrefill.name : undefined}
+            findMore={assignPrefill?.id === r.id ? assignPrefill.more : undefined}
+            onFindMore={() => findMorePeople(r.id)}
             registerRef={(el) => { cardRefs.current[r.id] = el; }}
             onFocus={() => setFocusedId(r.id)}
             onToggleExpand={() => setExpanded((e) => (e === r.id ? null : r.id))}
@@ -4114,7 +4122,8 @@ const AuthorshipsTabs = () => {
               // scopus excluded for the same reason as noIdentityCount below: its reject is row-only
               // (no GoldStandard write), so the "records not mine for every candidate" sentence is
               // false for it. Scopus rows are counted by scopusCount, which has its own sentence.
-              const multiCount = selectedRows.filter((r) => !r.single_candidate && !isExternalSource(r)).length;
+              const multiCount = selectedRows.filter((r) => !r.single_candidate && !!r.top_cwid && !isExternalSource(r)).length;
+              const nobodyCount = selectedRows.filter((r) => rejectAction(r) === "dismiss").length;
               // scopus excluded: its reject is row-only (no GoldStandard write), so the amber sentence below would be false for it
               const noIdentityCount = selectedRows.filter((r) => r.single_candidate && r.identity_in_reciter === false && !isExternalSource(r)).length;
               const scopusCount = selectedRows.filter((r) => isExternalSource(r)).length;
@@ -4126,6 +4135,11 @@ const AuthorshipsTabs = () => {
                   <div style={{ fontSize: 12.5, color: "#475569", marginBottom: 10, lineHeight: 1.45 }}>
                     Each row records “not mine” for its proposed person and leaves the queue.
                   </div>
+                  {nobodyCount > 0 && (
+                    <div style={{ fontSize: 12.5, color: "#475569", marginBottom: 10, lineHeight: 1.45 }}>
+                      {nobodyCount} of them suggest{nobodyCount === 1 ? "s" : ""} nobody, so {nobodyCount === 1 ? "it is" : "they are"} dismissed and nothing is recorded.
+                    </div>
+                  )}
                   {multiCount > 0 && (
                     <div style={{ fontSize: 12.5, color: "#475569", marginBottom: 10, lineHeight: 1.45 }}>
                       {multiCount} of them have several candidates — those record “not mine” for every
@@ -4655,6 +4669,8 @@ interface CardProps {
   isFocused: boolean;
   acting: boolean;
   assignPrefill?: string; // seeds AssignOther's box — set only for the row that asked
+  findMore?: number; // "Find more people" was clicked on this row; changes with each click
+  onFindMore: () => void;
   registerRef: (el: HTMLElement | null) => void;
   onFocus: () => void;
   onToggleExpand: () => void;
@@ -4688,7 +4704,7 @@ const NO_IDENTITY_ACCEPT_TITLE = (who: string) =>
 
 // What a row acted on with the mouse leaves behind: its own height, so nothing below it moves.
 const AuthorshipCard = ({
-  row: r, statusView, selectable, isExpanded, isSelected, isFocused, acting, assignPrefill,
+  row: r, statusView, selectable, isExpanded, isSelected, isFocused, acting, assignPrefill, findMore, onFindMore,
   registerRef, onFocus, onToggleExpand, onToggleSelect, onAction, onMenu, onAssignOther, onNarrowPmid,
   onFindOthers, priorNamesByCwid, onHoverIdentity,
   conflict, onClearConflict, conflictQueue = false, reportable = false,
@@ -4771,8 +4787,8 @@ const AuthorshipCard = ({
       : topRetired ? `${r.top_cwid} is a retired CWID${r.top_superseded_by ? ` — assign it to ${r.top_superseded_by} instead` : ""}`
           : alreadyRejected ? `${r.top_name || r.top_cwid} already rejected this article on their own curation page`
             : null;
-  // noSuggestion: the server has nobody to reject (409), so Reject goes with Accept.
-  const rejectBlock = noSuggestion ? "No candidate to reject" : null;
+  // With nobody to reject, ✕ dismisses the row (rejectAction).
+  const rejectTitle = noSuggestion ? "Dismiss (N)" : isMulti ? "Reject all candidates (N)" : "Reject (N)";
   const affiliation = r.author_affiliation ? splitAffiliation(r.author_affiliation, WCM_RE) : null;
   const dateText = formatRowDate(r.entrez_date);
   // Only the warning half of the old binary pill is kept ("Unusual venue for this department");
@@ -4865,7 +4881,7 @@ const AuthorshipCard = ({
           ) : isMulti ? (
             <>
               <span data-share style={{ fontSize: 12, color: "var(--pm-muted-foreground)" }}>
-                {nothingToPick ? "No WCM candidate proposed · look up the directory" : shareLine(ranked.length || (r.n_candidates ?? candidates.length), statusView === "open")}
+                {nothingToPick ? "No name match" : shareLine(ranked.length || (r.n_candidates ?? candidates.length), statusView === "open")}
               </span>
               {/* The candidates, one button each: clicking a person (or Enter / Space on them)
                   assigns the authorship to them through the row's ordinary assign action, with
@@ -4936,7 +4952,7 @@ const AuthorshipCard = ({
               )}
             </>
           ) : noSuggestion ? (
-            <span style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)", paddingLeft: 16 }}>→ No suggested identity · assign one below</span>
+            <span style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)", paddingLeft: 16 }}>→ No name match</span>
           ) : (
             <>
               <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
@@ -4994,6 +5010,14 @@ const AuthorshipCard = ({
                 </span>
               )}
             </>
+          )}
+
+          {statusView === "open" && !conflictQueue && (
+            <Button size="sm" data-find-more disabled={acting} onClick={(e) => { e.stopPropagation(); onFindMore(); }}
+              title="List people whose accepted papers carry this name, nicknames, and close names"
+              sx={{ height: 26, fontSize: 12, px: 1.25, my: "2px", ml: isMulti ? 0 : "16px", alignSelf: "flex-start" }}>
+              {findMoreLabel(r.held_count)}
+            </Button>
           )}
 
           {/* #990: another WCM identity already holds ACCEPTED at this row's exact byline slot. */}
@@ -5116,10 +5140,10 @@ const AuthorshipCard = ({
                   <IconCheck size={14} style={{ strokeWidth: 2.5 }} />
                 </button>
               )}
-              <button type="button" className="pm-arow-reject" aria-label={isMulti ? "Reject all" : "Reject"}
-                title={rejectBlock || (isMulti ? "Reject all candidates (N)" : "Reject (N)")} disabled={acting || !!rejectBlock}
-                onClick={(e) => { e.stopPropagation(); onAction("reject"); }}
-                style={rowActBtn("reject", acting || !!rejectBlock)}>
+              <button type="button" className="pm-arow-reject" aria-label={noSuggestion ? "Dismiss" : isMulti ? "Reject all" : "Reject"}
+                title={rejectTitle} disabled={acting}
+                onClick={(e) => { e.stopPropagation(); onAction(rejectAction(r)); }}
+                style={rowActBtn("reject", acting)}>
                 <IconX size={14} style={{ strokeWidth: 2.5 }} />
               </button>
               {moreButton}
@@ -5155,7 +5179,7 @@ const AuthorshipCard = ({
       {isExpanded && (
         <ExpandedPanel row={r} candidates={candidates} acting={acting} statusView={statusView}
           onAction={onAction} priorNamesByCwid={priorNamesByCwid} onHoverIdentity={onHoverIdentity}
-          assignPrefill={assignPrefill} />
+          assignPrefill={assignPrefill} findMore={findMore} />
       )}
     </article>
   );
@@ -5271,10 +5295,10 @@ type ConflictIdentityView = ReturnType<typeof conflictIdentities>[number];
 // strip. The candidate-evidence request is made once here and shared by the table, the grid and
 // the footer's Authors line.
 const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
-  priorNamesByCwid, onHoverIdentity, assignPrefill }: {
+  priorNamesByCwid, onHoverIdentity, assignPrefill, findMore }: {
   row: AuthorshipRow; candidates: Candidate[]; acting: boolean; statusView: "open" | "snoozed" | "dismissed";
   onAction: (action: string, extra?: Record<string, any>) => void;
-  priorNamesByCwid: Record<string, PriorNames>; onHoverIdentity: (cwid?: string | null) => void; assignPrefill?: string;
+  priorNamesByCwid: Record<string, PriorNames>; onHoverIdentity: (cwid?: string | null) => void; assignPrefill?: string; findMore?: number;
 }) => {
   const isMulti = !r.single_candidate;
   const noSuggestion = !r.top_cwid;
@@ -5318,7 +5342,7 @@ const ExpandedPanel = ({ row: r, candidates, acting, statusView, onAction,
           the server refuses it until it is reopened (#941). */}
       {!isHeldRow(r) && (
         <AssignOther rowId={r.id} acting={acting} onAction={onAction} authorName={r.wcm_author} oneClick={statusView === "open"}
-          affiliation={r.author_affiliation} paperDate={r.entrez_date} prefill={assignPrefill} autoSearch={!assignPrefill}
+          affiliation={r.author_affiliation} paperDate={r.entrez_date} prefill={assignPrefill} findMore={findMore} autoSearch={!assignPrefill}
           // One note for the box and the radios. `listed` is candidates-minus-one, `typed` is all
           // of them: someone typed in is by definition not a listed candidate. F-2: a
           // single-candidate row records the same "not mine" for its one proposed candidate when
@@ -5552,10 +5576,11 @@ const MultiEvidence = ({ row: r, candidates: allCandidates, ev, onPick, priorNam
 // ponytail: the "lookup route feeding the box" upgrade path landed — #948 built POST
 // /api/db/authorships/lookup for the bulk dialog, so the box debounces into it and a resolved
 // Assign/Enter writes in one click; unresolved (debouncing/errored) falls back to the plain call.
-const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName, affiliation, paperDate, note, oneClick }: {
+const AssignOther = ({ rowId, acting, onAction, prefill, findMore, autoSearch, authorName, affiliation, paperDate, note, oneClick }: {
   oneClick?: boolean; // Open queue only: a directory hit already in ReCiter assigns on click
   rowId: number; acting: boolean; onAction: (action: string, extra?: Record<string, any>) => void;
   prefill?: string; // a name to look up straight away (the ⋯ menu's "Assign to someone else…")
+  findMore?: number; // "Find more people" was clicked: list them instead; a new number asks again
   autoSearch?: boolean; // the row was simply opened: look up the byline name, WCM first
   authorName?: string; // the byline name — "Look up <name>" searches it instead of retyping it
   affiliation?: string; // the byline's affiliation — ranks directory hits in that department first
@@ -5579,6 +5604,9 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
   // The name the hit list below answers, when it came from "Look up <byline>" or the search an
   // opened row runs by itself rather than from the box.
   const [searched, setSearched] = useState<string | null>(null);
+  // "Find more people": "shown" = the hit list below is its answer; "none" = it found nobody and
+  // the directory search ran instead. null = the list, if any, is a directory search.
+  const [more, setMore] = useState<"loading" | "shown" | "none" | "error" | null>(null);
   const requestSeq = useRef(0);
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // True only for the lookup the card seeded itself; any keystroke or "Lookup <name>" click
@@ -5635,6 +5663,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
           if (requestSeq.current !== seq) return;
           setWidened(s.widened || null);
           setMatches(s.matches || []);
+          setMore(null);
         }
       })
       .catch((e) => {
@@ -5685,7 +5714,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     requestSeq.current += 1; // invalidate any in-flight/pending lookup for the old value
     setLookupState({ status: "idle" }); // EVERY keystroke — a resolved answer never outlives its string
-    setMatches(null); setWidened(null);
+    setMatches(null); setWidened(null); setMore(null);
     setPickedHit(null);
     const q = val.trim();
     setSearched(q.length < 3 ? null : q);
@@ -5740,10 +5769,27 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
       .catch(() => { if (requestSeq.current === seq) setMatches([]); })
       .finally(() => { if (requestSeq.current === seq) setAutoPending(false); });
   }, [post, affiliation, rowId]);
+  const searchMore = useCallback(() => {
+    if (debounceTimer.current) clearTimeout(debounceTimer.current);
+    requestSeq.current += 1;
+    const seq = requestSeq.current;
+    setOtherCwid(""); setLookupState({ status: "idle" }); setMatches(null); setWidened(null); setPickedHit(null); setSearched(null); setAutoPending(false);
+    setMore("loading");
+    post({ findMore: "1", id: String(rowId) })
+      .then((d: any) => {
+        if (requestSeq.current !== seq) return;
+        if (d.matches?.length) { setMatches(d.matches); setMore("shown"); return; }
+        setMore("none");
+        if (authorName) search(authorName, true);
+      })
+      .catch(() => { if (requestSeq.current === seq) setMore("error"); });
+  }, [post, rowId, authorName, search]);
   useEffect(() => {
+    if (findMore) { searchMore(); return; }
+    setMore(null);
     if (prefill) search(prefill, false);
     else if (autoSearch && authorName) search(authorName, true);
-  }, [prefill, autoSearch, authorName, search]);
+  }, [findMore, searchMore, prefill, autoSearch, authorName, search]);
   // The byline's own Cornell address often IS the answer: its local part is the WCM CWID or
   // Cornell NetID. Each id-shaped one (affiliationEmailIds, max 3) gets the same exact-id lookup
   // a typed CWID does, and whoever it names is offered above the box. Never assigned from here:
@@ -5778,7 +5824,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
   const cancel = () => {
     if (debounceTimer.current) clearTimeout(debounceTimer.current);
     requestSeq.current += 1;
-    setOtherCwid(""); setLookupState({ status: "idle" }); setMatches(null); setWidened(null); setPickedHit(null); setSearched(null); setAutoPending(false);
+    setOtherCwid(""); setLookupState({ status: "idle" }); setMatches(null); setWidened(null); setPickedHit(null); setSearched(null); setAutoPending(false); setMore(null);
   };
   const dirHead: CSSProperties = { fontSize: 10.5, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: "var(--pm-muted-foreground)" };
 
@@ -5826,7 +5872,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
         <Button variant="primary" size="sm" disabled={acting || !submittable} onClick={() => submitOther()} sx={{ height: 30 }}>
           Assign
         </Button>
-        {(otherCwid || matches !== null || searched) && (
+        {(otherCwid || matches !== null || searched || more) && (
           <button type="button" onClick={cancel}
             style={{ border: 0, background: "none", padding: "0 4px", fontSize: 12.5, color: "var(--pm-muted-foreground)", cursor: "pointer", fontFamily: "inherit" }}>
             Cancel
@@ -5839,6 +5885,17 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
         )}
         <span style={{ marginLeft: "auto" }}>{note}</span>
       </div>
+      {/* always mounted, so a screen reader hears it change; out of the flow while empty */}
+      <span role="status" style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)", position: more === "loading" || more === "none" ? undefined : "absolute" }}>
+        {more === "loading" ? "Looking for more people…" : more === "none" ? "Nobody else found by accepted papers, nicknames or close names." : ""}
+      </span>
+      {more === "error" && (
+        <span role="alert" style={{ fontSize: 12.5, color: "var(--pm-amber)" }}>
+          Couldn’t look for more people.{" "}
+          <button type="button" onClick={searchMore}
+            style={{ border: 0, background: "none", padding: 0, font: "inherit", color: "var(--pm-slate)", textDecoration: "underline", cursor: "pointer" }}>Try again</button>
+        </span>
+      )}
       {searched && matches === null && (autoPending || lookupState.status === "loading") && (
         <span style={{ fontSize: 12.5, color: "var(--pm-muted-foreground)" }}>Looking up {searched} in the directory…</span>
       )}
@@ -5852,7 +5909,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
         <>
           {/* Wide content scrolls inside its own box rather than widening the row. */}
           <div style={{ overflowX: "auto" }}>
-            <div role="radiogroup" aria-label="Directory matches" style={{ minWidth: 640, border: "1px solid var(--pm-border)", borderRadius: 8, background: "#fff", overflow: "hidden" }}>
+            <div role="radiogroup" aria-label={more === "shown" ? "Possible people" : "Directory matches"} style={{ minWidth: 640, border: "1px solid var(--pm-border)", borderRadius: 8, background: "#fff", overflow: "hidden" }}>
               <div style={{ display: "grid", gridTemplateColumns: DIR_GRID, gap: 12, alignItems: "start", padding: "8px 12px 6px" }}>
                 <span /><span style={dirHead}>Name · ID</span><span style={dirHead}>Org</span><span style={dirHead}>Title</span>
                 <span style={dirHead}>Department(s)</span><span style={{ ...dirHead, textAlign: "right" }}>ReCiter</span>
@@ -5887,6 +5944,8 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
                       border: on ? "4px solid var(--pm-slate)" : "1.5px solid var(--pm-muted-foreground)", visibility: m.retiredCwid ? "hidden" : "visible" }} />
                     <span style={{ display: "flex", flexDirection: "column", minWidth: 0, overflowWrap: "anywhere" }}>
                       <span style={{ fontWeight: 600, textDecoration: m.retiredCwid ? "line-through" : undefined }}>{m.name}</span>
+                      {/* why "Find more people" lists them */}
+                      {m.reason && <span data-find-reason>{m.reason}</span>}
                       {/* The byline's ORCID iD is on file for this person (the server puts them first). */}
                       {m.orcidHolder && (
                         <span data-orcid-holder title={orcidMatchTip(m.orcidHolder.orcid, m.orcidHolder.source)} style={{ alignSelf: "flex-start" }}>
@@ -5910,7 +5969,7 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
                         full person-type list stay on the title attribute. */}
                     <span style={{ display: "flex", flexDirection: "column", minWidth: 0 }}
                       title={[
-                        `found in ${m.source === "wcm" ? "WCM ED" : "Cornell directory"}`,
+                        m.reason ? null : `found in ${m.source === "wcm" ? "WCM ED" : "Cornell directory"}`,
                         m.primaryInstitution ? `mints as ${m.primaryInstitution}` : null,
                         m.personTypes?.length ? m.personTypes.join(", ") : null,
                       ].filter(Boolean).join(" · ")}>
@@ -5946,7 +6005,9 @@ const AssignOther = ({ rowId, acting, onAction, prefill, autoSearch, authorName,
           </div>
           <span style={{ fontSize: 12, color: "var(--pm-muted-foreground)" }}>
             {matches[0]?.orcidHolder && <>The byline ORCID\u2019s holder leads the list · </>}
-            {matches.length} match{matches.length === 1 ? "" : "es"}{searched ? ` for ${searched}` : ""} · department named in the byline first, then people already in ReCiter, then active
+            {more === "shown"
+              ? <>{matches.length} possible {matches.length === 1 ? "person" : "people"} · names on accepted papers first, then nicknames, then close names</>
+              : <>{matches.length} match{matches.length === 1 ? "" : "es"}{searched ? ` for ${searched}` : ""} · department named in the byline first, then people already in ReCiter, then active</>}
             {" "}· click a person to assign; someone not in ReCiter yet is confirmed with Assign
           </span>
         </>
