@@ -31,6 +31,18 @@ const words = (s: unknown) => String(s || "").trim().split(/\s+/).filter(Boolean
 const firstWord = (s: unknown) => words(s)[0] || "";
 const likePrefix = (s: string) => `${s.replace(/[\\%_]/g, "\\$&")}%`;
 
+// One letter changed, added or dropped: Eduard / Edward. Not on short names, where it is another name.
+const oneLetterApart = (a: string, b: string): boolean => {
+  if (Math.min(a.length, b.length) < 5 || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  return a.slice(i + 1) === b.slice(i + 1) || a.slice(i) === b.slice(i + 1) || a.slice(i + 1) === b.slice(i);
+};
+/** Two normalized first names that may be one person's: a nickname, the start of it, or a letter apart. */
+export const similarFirst = (a: string, b: string): boolean =>
+  a !== b && Math.min(a.length, b.length) > 1
+  && (a.startsWith(b) || b.startsWith(a) || nicknamesOf(a).has(b) || oneLetterApart(a, b));
+
 /** The people held back on a row, best first, without anyone already on its card. */
 export const heldPeople = (json: unknown, onCard: string[]): Held[] => {
   let list: unknown;
@@ -59,8 +71,8 @@ export const heldJsonById = async (query: Query, ids: number[]): Promise<Record<
 
 /**
  * In order, each person once and nobody from `onCard`: people whose accepted papers carry the
- * byline's first name and surname, people on file under a nickname of that first name, then the
- * people the matcher held back.
+ * byline's first name and surname, people on file under a nickname of that first name, people whose
+ * accepted papers carry the surname with a similar first name, then the people the matcher held back.
  */
 export async function findMorePeople(
   row: { id: number; wcm_author?: string | null }, onCard: string[], query: Query,
@@ -74,18 +86,26 @@ export async function findMorePeople(
   // name of one letter is no evidence, as in the matcher's prior_names.
   const surnames = norm(first).length > 1 ? byline.slice(1).map((_, i) => byline.slice(i + 1).join(" ")).filter(norm) : [];
 
-  // Papers curators assigned here, any source. Also finds people who publish under a surname
-  // that is not the one on file for them.
-  const reviewed = surnames.length ? await query(
-    "SELECT COALESCE(resolution_cwid, top_cwid) AS id, wcm_author, pmid, doi, source, external_id FROM authorship_review "
-    + "WHERE status IN ('accepted', 'assigned') AND wcm_author LIKE :first", { first: likePrefix(first) }) : [];
-  const reviewedHere = reviewed.map((r) => ({ ...r, names: words(r.wcm_author) }))
-    .filter((r) => usable(r.id) && r.names.length > 1 && norm(r.names[0]) === norm(first)
-      && norm(r.names[r.names.length - 1]) === norm(byline[byline.length - 1]));
+  // Accepted papers under the surname, and papers curators assigned here from any source. By the
+  // name on the paper, so they also find people whose surname on file is another. Neither table has
+  // an index on it: about 0.6 s and 0.2 s in prod, once per click.
+  const last = norm(byline[byline.length - 1]);
+  const [papers, reviewed] = surnames.length ? await Promise.all([
+    query("SELECT personIdentifier AS id, pmid, doi, articleAuthorNameFirstName AS first, articleAuthorNameLastName AS last "
+      + "FROM person_article WHERE userAssertion = 'ACCEPTED' AND articleAuthorNameLastName IN (:surnames)", { surnames }),
+    query("SELECT COALESCE(resolution_cwid, top_cwid) AS id, wcm_author, pmid, doi, source, external_id FROM authorship_review "
+      + "WHERE status IN ('accepted', 'assigned') AND wcm_author LIKE :last",
+    { last: `%${likePrefix(byline[byline.length - 1])}` }),
+  ]) : [[], []];
+  const f0 = norm(first);
+  const mayBe = (name: unknown) => norm(firstWord(name)) === f0 || similarFirst(f0, norm(firstWord(name)));
+  const onPapers = papers.filter((p) => usable(p.id) && mayBe(p.first));
+  const reviewedHere = reviewed.map((r) => ({ ...r, first: r.wcm_author, names: words(r.wcm_author) }))
+    .filter((r) => usable(r.id) && r.names.length > 1 && mayBe(r.first) && norm(r.names[r.names.length - 1]) === last);
 
   // IN (NULL) matches nobody; an empty list is not valid SQL and '' would match blank names.
   const orNobody = (xs: string[]) => (xs.length ? xs : [null]);
-  const replacements = { surnames: orNobody(surnames), ids: orNobody([...heldBy.keys(), ...reviewedHere.map((r) => lower(r.id))]) };
+  const replacements = { surnames: orNobody(surnames), ids: orNobody([...heldBy.keys(), ...[...onPapers, ...reviewedHere].map((r) => lower(r.id))]) };
   const [persons, identities] = surnames.length || held.length ? await Promise.all([
     query("SELECT personIdentifier AS id, firstName AS first, middleName AS middle, lastName AS last, title, "
       + "primaryOrganizationalUnit AS dept, primaryInstitution AS org FROM person "
@@ -103,13 +123,6 @@ export async function findMorePeople(
   const card = new Set(onCard.map(lower));
   const add = (id: string, reason: string) => { if (!card.has(id) && !reasons.has(id)) reasons.set(id, reason); };
 
-  // 1. Names on accepted papers.
-  const papers = surnames.length && facts.size ? await query(
-    // personIdentifier is the index that serves this; there is none on the author's name.
-    "SELECT personIdentifier AS id, pmid, doi, articleAuthorNameFirstName AS first, articleAuthorNameLastName AS last "
-    + "FROM person_article WHERE personIdentifier IN (:ids) AND userAssertion = 'ACCEPTED' "
-    + "AND articleAuthorNameLastName IN (:surnames) AND articleAuthorNameFirstName LIKE :first",
-    { ids: [...facts.keys()], surnames, first: likePrefix(first) }) : [];
   // The surname in a stored byline: its longest tail that is a surname on file for the person, so
   // a middle initial is not read as part of it, else its last word.
   const surnameOf = (r: any): string => {
@@ -117,38 +130,54 @@ export async function findMorePeople(
     const tails = r.names.slice(1).map((_: string, i: number) => norm(r.names.slice(i + 1).join("")));
     return tails.find((t: string) => t && onFile.has(t)) ?? tails[tails.length - 1];
   };
-  const onPapers = papers.filter((p) => norm(firstWord(p.first)) === norm(first));
-  for (const surname of surnames) {      // the longest surname anybody has published under decides
+  // [id, the first name they published under, papers], most papers first.
+  const published = (surname: string, wanted: (f: string) => boolean): [string, string, number][] => {
     const s = norm(surname);
-    const count = new Map<string, number>();
+    const count = new Map<string, Map<string, number>>();
     const seen = new Set<string>();
     for (const p of [
       ...onPapers.filter((x) => norm(x.last) === s),
       ...reviewedHere.filter((x) => surnameOf(x) === s),
     ]) {
-      const id = lower(p.id);
+      const id = lower(p.id), as = firstWord(p.first);
+      if (!wanted(norm(as))) continue;
       // One paper once: it sits in both tables once ReCiter has picked up a curator's accept.
       const keys = [p.pmid && `pmid ${p.pmid}`, p.doi && `doi ${lower(p.doi)}`].filter(Boolean).map((k) => `${id} ${k}`);
       if (!keys.length) keys.push(`${id} ${p.source} ${p.external_id}`);
-      if (!keys.some((k) => seen.has(k))) count.set(id, (count.get(id) || 0) + 1);
+      if (!keys.some((k) => seen.has(k))) {
+        const names = count.get(id) || new Map<string, number>();
+        count.set(id, names.set(as, (names.get(as) || 0) + 1));
+      }
       keys.forEach((k) => seen.add(k));
     }
-    if (!count.size) continue;
-    for (const [id, n] of [...count].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
-      // The count is by first name and surname, so say so when the middle name disagrees.
-      const middle = /^middle_/.test(heldBy.get(id)?.held_reason || "") ? ` · ${heldReason(heldBy.get(id))}` : "";
-      add(id, `Published as ${first} ${surname} on ${n.toLocaleString()} paper${n === 1 ? "" : "s"}${middle}`);
+    return [...count].map(([id, names]): [string, string, number] => {
+      const [as, n] = [...names].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0];
+      return [id, as, n];
+    }).sort((a, b) => b[2] - a[2] || a[0].localeCompare(b[0]));
+  };
+  const addPublished = (wanted: (f: string) => boolean, spelling: boolean) => {
+    for (const surname of surnames) {    // the longest surname anybody has published under decides
+      const found = published(surname, wanted);
+      for (const [id, as, n] of found) {
+        // The count is by first name and surname, so say so when the middle name disagrees.
+        const middle = /^middle_/.test(heldBy.get(id)?.held_reason || "") ? ` · ${heldReason(heldBy.get(id))}` : "";
+        add(id, `Published as ${spelling ? as : first} ${surname} on ${n.toLocaleString()} paper${n === 1 ? "" : "s"}${middle}`);
+      }
+      if (found.length) break;
     }
-    break;
-  }
+  };
 
-  // 2. Nicknames. 3. Everyone else the matcher held back.
+  // 1. Names on accepted papers.
+  addPublished((f) => f === f0, false);
+
+  // 2. Nicknames on file. 3. Similar first names on accepted papers. 4. Everyone else held back.
   const nicknames = nicknamesOf(norm(first));
   const known = new Set(surnames.map(norm));
   for (const [id, fs] of [...facts].sort((a, b) => a[0].localeCompare(b[0]))) {
     const f = fs.find((x) => known.has(norm(x.last)) && nicknames.has(norm(firstWord(x.first))));
     if (f) add(id, nicknameReason(first, firstWord(f.first)));
   }
+  addPublished((f) => f !== f0, true);
   held.forEach((h) => add(lower(h.cwid), heldReason(h)));
 
   return [...reasons].map(([id, reason]) => {

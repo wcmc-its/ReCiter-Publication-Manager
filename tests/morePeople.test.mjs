@@ -14,7 +14,7 @@ registerHooks({
         }
     },
 })
-const { findMorePeople, heldJsonById, heldPeople, moreMatches } = await import('../src/lib/morePeople.ts')
+const { findMorePeople, similarFirst, heldJsonById, heldPeople, moreMatches } = await import('../src/lib/morePeople.ts')
 const { findMoreLabel, rejectAction } = await import('../src/utils/authorshipRow.ts')
 
 const noColumn = () => Object.assign(new Error('Unknown column'), { original: { errno: 1054 } })
@@ -29,7 +29,7 @@ const db = ({ held = null, reviewed = [], person = [], identity = [], papers = [
             return replacements.ids.map((id) => ({ id, held_candidates_json: held && JSON.stringify(held) }))
         }
         if (sql.includes('FROM authorship_review')) return reviewed
-        if (sql.includes('FROM person_article')) return papers.filter((p) => replacements.ids.includes(p.id.toLowerCase()))
+        if (sql.includes('FROM person_article')) return papers.filter((p) => replacements.surnames.some((x) => x.toLowerCase() === p.last.toLowerCase()))
         if (sql.includes('FROM person ')) return person
         if (sql.includes('FROM identity ')) return identity
         throw new Error('unexpected query: ' + sql)
@@ -180,4 +180,24 @@ test('✕, N and bulk Reject dismiss a row that suggests nobody', () => {
 test('findMoreLabel', () => {
     assert.deepEqual([undefined, null, 0, 1, 3].map(findMoreLabel),
         ['Find more people', 'Find more people', 'Find more people', 'Show 1 possible person', 'Show 3 possible people'])
+})
+
+test('similar first names on accepted papers are listed, also when the surname on file is another', async () => {
+    const { query } = db({
+        person: [someone('zze0001', 'Eduard', 'Quillfeathre'), someone('zze0002', 'Edward', 'Quillfeather')],
+        papers: [
+            { id: 'zze0001', pmid: 1, doi: null, first: 'Ed', last: 'Quillfeather' },
+            { id: 'zze0002', pmid: 2, doi: null, first: 'Ed', last: 'Quillfeather' },
+            { id: 'zze0002', pmid: 3, doi: null, first: 'Ed', last: 'Quillfeather' },
+            { id: 'zze0003', pmid: 4, doi: null, first: 'Elspeth', last: 'Quillfeather' },
+            { id: 'zze0004', pmid: 5, doi: null, first: 'E', last: 'Quillfeather' },
+        ],
+    })
+    assert.deepEqual(brief(await findMorePeople({ id: 7, wcm_author: 'Eduard Quillfeather' }, [], query)), [
+        ['zze0002', 'Published as Ed Quillfeather on 2 papers'],
+        ['zze0001', 'Published as Ed Quillfeather on 1 paper'],
+    ])
+    for (const [a, b, same] of [['eduard', 'edward', true], ['ed', 'edward', true], ['larry', 'lawrence', true],
+        ['maria', 'marie', true], ['jane', 'jade', false], ['e', 'edward', false], ['anna', 'anna', false], ['eduard', 'elspeth', false]])
+        assert.equal(similarFirst(a, b), same, `${a} / ${b}`)
 })
