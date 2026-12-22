@@ -132,3 +132,22 @@ export function homonymRejections(o: {
   if (o.isScopus || o.singleCandidate) return [];
   return o.candidates.filter((c) => c !== o.target && o.hasIdentity(c) && !o.hasAccepted(c));
 }
+
+/**
+ * Who a Reject records "not mine" for: `targets` without the people the matcher marked
+ * `directory_only` (in Cornell's directory, on no roster; ReCiterDB AAR_CORNELL_FORMER) that
+ * ReCiter has no identity for. Nobody else is left out: a rejection for any other person without
+ * an identity is kept on purpose, for when they get one.
+ */
+export function rejectionTargets(targets: string[], candidatesJson: unknown, hasIdentity: (cwid: string) => boolean): string[] {
+  const only = new Set(directoryOnly(candidatesJson));
+  return targets.filter((c) => !only.has(c.toLowerCase()) || hasIdentity(c));
+}
+
+/** Lower-cased ids of a row's `directory_only` candidates. */
+export function directoryOnly(candidatesJson: unknown): string[] {
+  try {
+    const list = JSON.parse(String(candidatesJson || "[]"));
+    return (Array.isArray(list) ? list : []).filter((c) => c?.directory_only && c.cwid).map((c) => String(c.cwid).toLowerCase());
+  } catch { return []; }
+}

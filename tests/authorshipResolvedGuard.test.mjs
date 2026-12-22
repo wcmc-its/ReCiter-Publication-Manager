@@ -18,7 +18,7 @@ const STUBS = {
   'src/lib/directory': `const f = async () => null; export { f as lookupDirectoryPerson, f as searchDirectoryPeople, f as directoryIdentityPayload, f as directoryConfigured, f as cornellFallback, f as affiliationDeptMatch, f as bylineCampuses }; export const retiredCwidIndex = async () => new Map()`,
   '../analysisRefresh': `export const scheduleAnalysisRefresh = () => {}`,
   'next-auth/jwt': `export const getToken = async () => ({ username: 'cur1001', databaseUser: { userID: 7 }, userRoles: JSON.stringify([{ roleLabel: 'Curator_All' }]) })`,
-  '@aws-sdk/client-dynamodb': `export class BatchGetItemCommand { constructor(i) { this.input = i } } export class GetItemCommand {} export class DynamoDBClient { async send(c) { return { Responses: { Identity: c.input.RequestItems.Identity.Keys } } } }`,
+  '@aws-sdk/client-dynamodb': `export class BatchGetItemCommand { constructor(i) { this.input = i } } export class GetItemCommand {} export class DynamoDBClient { async send(c) { return { Responses: { Identity: c.input.RequestItems.Identity.Keys.filter((k) => !globalThis.__guardIo.noIdentity?.includes(k.uid.S)) } } } }`,
 }
 registerHooks({
   resolve(spec, ctx, next) {
@@ -142,3 +142,24 @@ test('a co-author row closed by the same accept can be assigned while its holder
   assert.equal((await assignTo('bbb2002')).status, 409)
   assert.deepEqual(writes, [])
 })
+
+// Reject and its undo leave out Cornell directory people ReCiter has no identity for, and nobody else.
+for (const [name, noIdentity, want] of [
+  ['a directory person without an identity is left out', ['dir1'], ['aaa1001', 'bbb2002']],
+  ['a directory person with an identity is not', [], ['aaa1001', 'bbb2002', 'dir1']],
+  ['a roster person without an identity is not', ['bbb2002', 'dir1'], ['aaa1001', 'bbb2002']],
+]) {
+  test(`reject on a pick-one row: ${name}`, async (t) => {
+    t.after(() => { io.noIdentity = undefined })
+    seed({ single_candidate: false, candidate_cwids_json: JSON.stringify(
+      [{ cwid: 'aaa1001' }, { cwid: 'bbb2002' }, { cwid: 'dir1', directory_only: true }]) })
+    io.noIdentity = noIdentity
+    const gold = (flag) => writes.filter((w) => w[0] === 'gold' && w[1] === flag).map((w) => w[2])
+    assert.equal((await act({ action: 'reject' })).status, 200)
+    assert.equal(rows[0].status, 'rejected')
+    assert.deepEqual(gold('UPDATE'), want)
+    assert.deepEqual(writes.filter((w) => w[0] === 'log').map((w) => w[1]), want)
+    assert.equal((await act({ action: 'reopen' })).status, 200)
+    assert.deepEqual(gold('DELETE'), want)
+  })
+}
