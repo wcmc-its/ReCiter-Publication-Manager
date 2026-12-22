@@ -17,7 +17,7 @@ import { parseCwid } from "../../src/utils/canonicalCwid";
 import { mayReviewToken, orcidForms } from "../../src/lib/authorshipFeedback";
 import { LOCAL_ONLY_MARKER, noteHasLocalOnlyMarker, isLocalOnlyNote } from "../../src/lib/localOnlyMarker";
 import { authorKey } from "../../src/lib/bulkAssign";
-import { dropMiddleInitials, pickOrcidHolder } from "../../src/utils/authorshipRow";
+import { dropMiddleInitials, isHeldRow, pickOrcidHolder } from "../../src/utils/authorshipRow";
 import { externalSourceLabel, isExternalSource, openalexWorkId } from "../../src/lib/externalSource";
 import { storedConflictJson } from "../../src/lib/acceptConflictMatches";
 import { findMorePeople, heldJsonById, heldPeople, moreMatches } from "../../src/lib/morePeople";
@@ -3155,6 +3155,28 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
     const cwid = row.top_cwid ? toCanonicalCwid(String(row.top_cwid)) : undefined;
     const reviewer = curator.cwid || String(curator.userID);
     const force = String(body.force) === "true";
+
+    // #941: accepting or assigning over an existing accept/assign would write the paper to a
+    // second person and leave the first one holding it, because only reopen takes a write back.
+    // Before the switch, so nothing is looked up, minted or written for a refused row. Coded JSON
+    // so the client does not read this 409 as a possible duplicate and offer "Force add".
+    // The exception is a holder who has the same PMID through another row: one accept closes every
+    // open row on that paper listing the person (ReCiterDB v2.9 trigger), including a co-author's.
+    // Overwriting such a row leaves nobody behind, while reopening it would revoke the good accept.
+    // ponytail: read-then-write, no claim. Two simultaneous assigns can both pass; closing that
+    // needs a conditional UPDATE taken before the gold-standard write, and released if it fails.
+    if ((action === "accept" || action === "assign") && isHeldRow(row)) {
+      const holder = row.resolution_cwid;
+      const heldElsewhere = pmid != null && holder && await models.AuthorshipReview.count({
+        where: { pmid, id: { [Op.ne]: id }, resolution_cwid: holder, status: { [Op.in]: ["accepted", "assigned"] } },
+      });
+      if (!heldElsewhere) {
+        return res.status(409).json({
+          code: "ALREADY_RESOLVED", before,
+          message: `This authorship is already ${row.status}${holder ? ` (${holder})` : ""}. Reopen it first.`,
+        });
+      }
+    }
 
     switch (action) {
       case "accept": {
