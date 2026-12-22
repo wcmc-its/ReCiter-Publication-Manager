@@ -19,17 +19,21 @@ const { findMoreLabel, rejectAction } = await import('../src/utils/authorshipRow
 
 const noColumn = () => Object.assign(new Error('Unknown column'), { original: { errno: 1054 } })
 // Answers each SELECT from its table; `held` may be an Error to throw.
-const db = ({ held = null, reviewed = [], person = [], identity = [], papers = [] } = {}) => {
+const db = ({ held = null, reviewed = [], person = [], identity = [], papers = [], slowScan = false } = {}) => {
     const sent = []
     const query = async (sql, replacements) => {
         sent.push({ sql, replacements })
-        assert.match(sql, /^SELECT /)
+        assert.match(sql, /^(SET STATEMENT max_statement_time = 2 FOR )?SELECT /)
         if (sql.includes('held_candidates_json')) {
             if (held instanceof Error) throw held
             return replacements.ids.map((id) => ({ id, held_candidates_json: held && JSON.stringify(held) }))
         }
         if (sql.includes('FROM authorship_review')) return reviewed
-        if (sql.includes('FROM person_article')) return papers.filter((p) => replacements.surnames.some((x) => x.toLowerCase() === p.last.toLowerCase()))
+        if (sql.includes('FROM person_article')) {
+            if (!replacements.ids && slowScan) throw new Error('Query execution was interrupted (max_statement_time exceeded)')
+            return papers.filter((p) => replacements.surnames.some((x) => x.toLowerCase() === p.last.toLowerCase())
+                && (!replacements.ids || replacements.ids.includes(p.id.toLowerCase())))
+        }
         if (sql.includes('FROM person ')) return person
         if (sql.includes('FROM identity ')) return identity
         throw new Error('unexpected query: ' + sql)
@@ -183,7 +187,7 @@ test('findMoreLabel', () => {
 })
 
 test('similar first names on accepted papers are listed, also when the surname on file is another', async () => {
-    const { query } = db({
+    const data = {
         person: [someone('zze0001', 'Eduard', 'Quillfeathre'), someone('zze0002', 'Edward', 'Quillfeather')],
         papers: [
             { id: 'zze0001', pmid: 1, doi: null, first: 'Ed', last: 'Quillfeather' },
@@ -192,10 +196,16 @@ test('similar first names on accepted papers are listed, also when the surname o
             { id: 'zze0003', pmid: 4, doi: null, first: 'Elspeth', last: 'Quillfeather' },
             { id: 'zze0004', pmid: 5, doi: null, first: 'E', last: 'Quillfeather' },
         ],
-    })
+    }
+    const { query } = db(data)
     assert.deepEqual(brief(await findMorePeople({ id: 7, wcm_author: 'Eduard Quillfeather' }, [], query)), [
         ['zze0002', 'Published as Ed Quillfeather on 2 papers'],
         ['zze0001', 'Published as Ed Quillfeather on 1 paper'],
+    ])
+    // The scan cut off: whoever has the surname on file is still found.
+    data.person.shift()
+    assert.deepEqual(brief(await findMorePeople({ id: 7, wcm_author: 'Eduard Quillfeather' }, [], db({ ...data, slowScan: true }).query)), [
+        ['zze0002', 'Published as Ed Quillfeather on 2 papers'],
     ])
     for (const [a, b, same] of [['eduard', 'edward', true], ['ed', 'edward', true], ['larry', 'lawrence', true],
         ['maria', 'marie', true], ['jane', 'jade', false], ['e', 'edward', false], ['anna', 'anna', false], ['eduard', 'elspeth', false]])
