@@ -12,7 +12,7 @@ import {
   externalStoreMode, createRecord, transitionRecords, recordsByArticleIds, reconcileSupersedeAfterGoldStandard,
 } from "../../src/lib/externalStore";
 import { getRejectedPmidsByCwid, getKnownPmidsByCwid } from "../../src/lib/goldStandardRejections";
-import { assignGate, canonicalCwid, homonymRejections, toCanonicalCwid } from "../../src/lib/assignGate";
+import { assignGate, canonicalCwid, directoryOnly, homonymRejections, rejectionTargets, toCanonicalCwid } from "../../src/lib/assignGate";
 import { parseCwid } from "../../src/utils/canonicalCwid";
 import { mayReviewToken, orcidForms } from "../../src/lib/authorshipFeedback";
 import { LOCAL_ONLY_MARKER, noteHasLocalOnlyMarker, isLocalOnlyNote } from "../../src/lib/localOnlyMarker";
@@ -3100,6 +3100,13 @@ async function homonymRejectionTargets(
   });
 }
 
+// Reject and its undo: see rejectionTargets. A row without such people costs no DynamoDB read.
+async function withoutUnknownDirectoryPeople(row: any, targets: string[]): Promise<string[]> {
+  if (!directoryOnly(row.candidate_cwids_json).length) return targets;
+  const known = await reciterIdentitySet(targets);
+  return rejectionTargets(targets, row.candidate_cwids_json, (c) => known.has(c));
+}
+
 // POST /api/db/authorships/action — single-row curator action.
 // body: { id, action: "accept"|"reject"|"snooze"|"dismiss"|"assign"|"reopen", cwid?, force? }
 // cwid is required only for "assign"; force retries a scopus Accept past a 409 WARNING.
@@ -3562,7 +3569,7 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
         // every candidate, not just top_cwid. reopen() reverses the same set, recomputed
         // from candidate_cwids_json (stable once a row leaves "open" — see aar_db.py: the
         // producer never revisits an already-resolved row's upsert).
-        const targets = row.single_candidate ? [cwid] : candidateCwidsFromRow(row);
+        const targets = await withoutUnknownDirectoryPeople(row, row.single_candidate ? [cwid] : candidateCwidsFromRow(row));
         for (const target of targets) {
           const gs = await writeGoldStandard(target, pmid as number, "rejected", "UPDATE", curator.userID);
           if (gs !== 200) return res.status(502).send(`Gold-standard write failed for ${target} (${gs})`);
@@ -3679,7 +3686,8 @@ export const authorshipAction = async (req: NextApiRequest, res: NextApiResponse
             if (rs !== 200) return res.status(502).send(`Homonym rejection undo failed for ${other} (${rs})`);
           }
         } else if (row.status === "rejected") {
-          const targets = row.single_candidate ? (reverseCwid ? [reverseCwid] : []) : candidateCwidsFromRow(row);
+          const targets = await withoutUnknownDirectoryPeople(row,
+            row.single_candidate ? (reverseCwid ? [reverseCwid] : []) : candidateCwidsFromRow(row));
           for (const target of targets) {
             const gs = await writeGoldStandard(target, pmid as number, "rejected", "DELETE", curator.userID);
             if (gs !== 200) return res.status(502).send(`Gold-standard undo failed for ${target} (${gs})`);
