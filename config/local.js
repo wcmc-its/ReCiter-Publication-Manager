@@ -78,7 +78,7 @@ export const reciterConfig = {
                  * This is the minimum score that the publication will be filtered on.
                  * Type: Number
                  */
-                totalStandardizedArticleScore: 3,
+                totalStandardizedArticleScore: 30,
                 /**
                  * The maximum number of pending publications that will be return per person.
                  * Type: Number
